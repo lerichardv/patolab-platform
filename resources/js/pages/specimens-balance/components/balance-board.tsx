@@ -1,7 +1,7 @@
 import type { DropResult } from '@hello-pangea/dnd';
 import { DragDropContext, Droppable } from '@hello-pangea/dnd';
 import { router } from '@inertiajs/react';
-import { UserX } from 'lucide-react';
+import { Loader2, UserX } from 'lucide-react';
 import React, {
     useCallback,
     useEffect,
@@ -19,6 +19,7 @@ import {
     TooltipProvider,
     TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { KanbanScrollButtons } from '@/pages/specimens/kanban/kanban-scroll-buttons';
 import type {
     CalendarDay,
     PathologistRowData,
@@ -27,6 +28,84 @@ import type {
 } from '../types';
 import { BalanceCard } from './balance-card';
 import { MoveReasonDialog } from './move-reason-dialog';
+
+const BalanceCellSentinel = ({
+    userId,
+    date,
+    totalCount,
+    visibleCount,
+    isLoading,
+    scrollContainerRef,
+    onLoadMore,
+}: {
+    userId: number | 'unassigned';
+    date: string;
+    totalCount: number;
+    visibleCount: number;
+    isLoading: boolean;
+    scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+    onLoadMore: (userId: number | 'unassigned', date: string) => void;
+}) => {
+    const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        const node = sentinelRef.current;
+
+        if (!node || visibleCount >= totalCount || isLoading) {
+            return;
+        }
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries[0].isIntersecting) {
+                    onLoadMore(userId, date);
+                }
+            },
+            {
+                root: scrollContainerRef.current,
+                rootMargin: '0px 300px 0px 0px',
+            },
+        );
+
+        observer.observe(node);
+
+        return () => {
+            observer.unobserve(node);
+        };
+    }, [
+        userId,
+        date,
+        totalCount,
+        visibleCount,
+        isLoading,
+        scrollContainerRef,
+        onLoadMore,
+    ]);
+
+    return (
+        <div
+            ref={sentinelRef}
+            className="flex w-[160px] min-w-[160px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/30 bg-primary/5 p-3 text-center text-xs text-muted-foreground transition-all hover:border-primary/50 hover:bg-primary/10"
+        >
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+                {isLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                )}
+                <span>
+                    {visibleCount} de {totalCount}
+                </span>
+            </div>
+            <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => onLoadMore(userId, date)}
+                className="text-[11px] font-semibold text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                {isLoading ? 'Cargando...' : 'Cargar más'}
+            </button>
+        </div>
+    );
+};
 
 // Parse droppableId: format "cell_{userId|'unassigned'}_{date}"
 function parseDroppableId(droppableId: string): {
@@ -63,6 +142,8 @@ interface BalanceBoardProps {
     canManage?: boolean;
     isSelectionMode?: boolean;
     selectedIds?: number[];
+    loadingMoreByCell?: Record<string, boolean>;
+    onLoadMoreCell?: (userId: number | 'unassigned', date: string) => void;
     onToggleSelect?: (id: number) => void;
     onViewSpecimen: (specimen: SpecimenItem) => void;
     onEditSpecimen?: (specimen: SpecimenItem) => void;
@@ -76,6 +157,8 @@ export const BalanceBoard: React.FC<BalanceBoardProps> = ({
     canManage = true,
     isSelectionMode = false,
     selectedIds = [],
+    loadingMoreByCell = {},
+    onLoadMoreCell,
     onToggleSelect,
     onViewSpecimen,
     onEditSpecimen,
@@ -357,39 +440,68 @@ export const BalanceBoard: React.FC<BalanceBoardProps> = ({
     const dateColumnWidths = useMemo(() => {
         const widths: Record<string, number> = {};
         const CARD_WIDTH = 270; // px per card
+        const SENTINEL_WIDTH = 160; // px per horizontal pagination sentinel
         const GAP = 8; // px between cards
         const CELL_PADDING = 16; // px cell padding
 
         for (const day of visibleCalendarDays) {
-            let maxCards = 0;
+            let maxWidth = 0;
 
             if (showUnassigned) {
                 const unassignedCount =
                     unassignedRow.days[day.date]?.length || 0;
+                const unassignedPag = unassignedRow.pagination?.[day.date];
+                const hasMoreUnassigned = Boolean(
+                    unassignedPag?.has_more &&
+                    unassignedCount < unassignedPag.total &&
+                    onLoadMoreCell,
+                );
 
-                if (unassignedCount > maxCards) {
-                    maxCards = unassignedCount;
+                if (unassignedCount > 0) {
+                    const width =
+                        unassignedCount * CARD_WIDTH +
+                        (unassignedCount - 1) * GAP +
+                        (hasMoreUnassigned ? SENTINEL_WIDTH + GAP : 0) +
+                        CELL_PADDING;
+
+                    if (width > maxWidth) {
+                        maxWidth = width;
+                    }
                 }
             }
 
             for (const row of pathologistRows) {
-                const pCount = row.days[day.date]?.specimens?.length || 0;
+                const dayData = row.days[day.date];
+                const pCount = dayData?.specimens?.length || 0;
+                const pPag = dayData?.pagination;
+                const hasMoreRow = Boolean(
+                    pPag?.has_more && pCount < pPag.total && onLoadMoreCell,
+                );
 
-                if (pCount > maxCards) {
-                    maxCards = pCount;
+                if (pCount > 0) {
+                    const width =
+                        pCount * CARD_WIDTH +
+                        (pCount - 1) * GAP +
+                        (hasMoreRow ? SENTINEL_WIDTH + GAP : 0) +
+                        CELL_PADDING;
+
+                    if (width > maxWidth) {
+                        maxWidth = width;
+                    }
                 }
             }
 
-            if (maxCards <= 0) {
-                widths[day.date] = 180;
-            } else {
-                widths[day.date] =
-                    maxCards * CARD_WIDTH + (maxCards - 1) * GAP + CELL_PADDING;
-            }
+            widths[day.date] = maxWidth <= 0 ? 180 : maxWidth;
         }
 
         return widths;
-    }, [visibleCalendarDays, showUnassigned, unassignedRow, pathologistRows]);
+    }, [
+        visibleCalendarDays,
+        showUnassigned,
+        unassignedRow,
+        pathologistRows,
+        onLoadMoreCell,
+    ]);
 
     const onDragEnd = (result: DropResult) => {
         isDraggingRef.current = false;
@@ -887,7 +999,16 @@ export const BalanceBoard: React.FC<BalanceBoardProps> = ({
 
     return (
         <DragDropContext onDragStart={onDragStart} onDragEnd={onDragEnd}>
-            <div className="relative overflow-hidden rounded-lg border bg-card shadow-xs">
+            <div className="group/kanban relative overflow-hidden rounded-lg border bg-card shadow-xs">
+                <KanbanScrollButtons
+                    containerRef={scrollContainerRef}
+                    dependencies={[
+                        visibleCalendarDays,
+                        pathologistRows,
+                        showUnassigned,
+                    ]}
+                />
+
                 {/* Scrollable calendar table container */}
                 <div ref={scrollContainerRef} className="overflow-x-auto">
                     <div className="inline-block min-w-full align-middle">
@@ -1101,6 +1222,57 @@ export const BalanceBoard: React.FC<BalanceBoardProps> = ({
                                                                 {
                                                                     provided.placeholder
                                                                 }
+                                                                {(() => {
+                                                                    const cellPag =
+                                                                        unassignedRow
+                                                                            .pagination?.[
+                                                                            day
+                                                                                .date
+                                                                        ];
+                                                                    const hasMore =
+                                                                        Boolean(
+                                                                            cellPag?.has_more &&
+                                                                            specimens.length <
+                                                                                cellPag.total &&
+                                                                            onLoadMoreCell,
+                                                                        );
+
+                                                                    if (
+                                                                        !hasMore ||
+                                                                        !cellPag ||
+                                                                        !onLoadMoreCell
+                                                                    ) {
+                                                                        return null;
+                                                                    }
+
+                                                                    const cellKey = `unassigned_${day.date}`;
+
+                                                                    return (
+                                                                        <BalanceCellSentinel
+                                                                            userId="unassigned"
+                                                                            date={
+                                                                                day.date
+                                                                            }
+                                                                            totalCount={
+                                                                                cellPag.total
+                                                                            }
+                                                                            visibleCount={
+                                                                                specimens.length
+                                                                            }
+                                                                            isLoading={Boolean(
+                                                                                loadingMoreByCell[
+                                                                                    cellKey
+                                                                                ],
+                                                                            )}
+                                                                            scrollContainerRef={
+                                                                                scrollContainerRef
+                                                                            }
+                                                                            onLoadMore={
+                                                                                onLoadMoreCell
+                                                                            }
+                                                                        />
+                                                                    );
+                                                                })()}
                                                             </div>
                                                         )}
                                                     </Droppable>
@@ -1359,6 +1531,55 @@ export const BalanceBoard: React.FC<BalanceBoardProps> = ({
                                                                     {
                                                                         provided.placeholder
                                                                     }
+                                                                    {(() => {
+                                                                        const cellPag =
+                                                                            dayData?.pagination;
+                                                                        const hasMore =
+                                                                            Boolean(
+                                                                                cellPag?.has_more &&
+                                                                                specimens.length <
+                                                                                    cellPag.total &&
+                                                                                onLoadMoreCell,
+                                                                            );
+
+                                                                        if (
+                                                                            !hasMore ||
+                                                                            !cellPag ||
+                                                                            !onLoadMoreCell
+                                                                        ) {
+                                                                            return null;
+                                                                        }
+
+                                                                        const cellKey = `${pId}_${day.date}`;
+
+                                                                        return (
+                                                                            <BalanceCellSentinel
+                                                                                userId={
+                                                                                    pId
+                                                                                }
+                                                                                date={
+                                                                                    day.date
+                                                                                }
+                                                                                totalCount={
+                                                                                    cellPag.total
+                                                                                }
+                                                                                visibleCount={
+                                                                                    specimens.length
+                                                                                }
+                                                                                isLoading={Boolean(
+                                                                                    loadingMoreByCell[
+                                                                                        cellKey
+                                                                                    ],
+                                                                                )}
+                                                                                scrollContainerRef={
+                                                                                    scrollContainerRef
+                                                                                }
+                                                                                onLoadMore={
+                                                                                    onLoadMoreCell
+                                                                                }
+                                                                            />
+                                                                        );
+                                                                    })()}
                                                                 </div>
                                                             )}
                                                         </Droppable>

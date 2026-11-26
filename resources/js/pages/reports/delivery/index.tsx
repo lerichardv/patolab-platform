@@ -1,4 +1,4 @@
-import { Head, router, usePage } from '@inertiajs/react';
+import { Deferred, Head, router, usePage } from '@inertiajs/react';
 import { format } from 'date-fns';
 import debounce from 'lodash/debounce';
 import {
@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import * as React from 'react';
-import { index as deliveryReportIndex } from '@/actions/App/Http/Controllers/Reports/DeliveryReportController';
+import {
+    exportMethod as deliveryReportExport,
+    index as deliveryReportIndex,
+} from '@/actions/App/Http/Controllers/Reports/DeliveryReportController';
 import AsyncCustomerCombobox from '@/components/async-customer-combobox';
 import {
     DateRangePicker,
@@ -33,12 +36,19 @@ import {
     CommandItem,
     CommandList,
 } from '@/components/ui/command';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
     Popover,
     PopoverContent,
     PopoverTrigger,
 } from '@/components/ui/popover';
+import { Skeleton } from '@/components/ui/skeleton';
 
 import {
     Table,
@@ -48,6 +58,11 @@ import {
     TableHeader,
     TableRow,
 } from '@/components/ui/table';
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
     formatUnitSpanish,
@@ -116,6 +131,7 @@ interface PaginatedData {
     }[];
     current_page: number;
     last_page: number;
+    per_page: number;
     total: number;
     from: number;
     to: number;
@@ -128,8 +144,8 @@ interface SummaryItem {
 }
 
 interface Props {
-    specimens: PaginatedData;
-    summary: SummaryItem[];
+    specimens?: PaginatedData;
+    summary?: SummaryItem[];
     filters: {
         search?: string;
         customer_id?: string;
@@ -140,6 +156,7 @@ interface Props {
         date_to?: string;
         internal_date_from?: string;
         internal_date_to?: string;
+        per_page?: number;
     };
     selectedCustomer?: {
         id: number;
@@ -154,6 +171,7 @@ interface Props {
         id: number;
         name: string;
     }[];
+    maxXlsxRows?: number;
 }
 
 const statusLabels: Record<string, string> = {
@@ -183,6 +201,59 @@ const statusBadgeStyles: Record<string, string> = {
         'border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400',
 };
 
+function DeliveryReportSkeleton() {
+    return (
+        <div className="space-y-4">
+            <div className="rounded-md border bg-card">
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Cliente/Empresa</TableHead>
+                            <TableHead>ID/RTN</TableHead>
+                            <TableHead>Tipo de Muestra-Análisis</TableHead>
+                            <TableHead>Categoría</TableHead>
+                            <TableHead>Código</TableHead>
+                            <TableHead>Patólogos</TableHead>
+                            <TableHead>Estado</TableHead>
+                            <TableHead>Entrega Est.</TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        {Array.from({ length: 8 }).map((_, i) => (
+                            <TableRow key={i}>
+                                <TableCell>
+                                    <Skeleton className="h-4 w-36" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-4 w-24" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-4 w-44" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-5 w-20 rounded-full" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-4 w-28" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-5 w-24 rounded-md" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-5 w-20 rounded-full" />
+                                </TableCell>
+                                <TableCell>
+                                    <Skeleton className="h-4 w-20" />
+                                </TableCell>
+                            </TableRow>
+                        ))}
+                    </TableBody>
+                </Table>
+            </div>
+        </div>
+    );
+}
+
 export default function DeliveryReportIndex({
     specimens,
     summary,
@@ -191,6 +262,7 @@ export default function DeliveryReportIndex({
     specimenTypes,
     examinations,
     pathologists = [],
+    maxXlsxRows = 15000,
 }: Props) {
     const { props } = usePage() as any;
     const { auth } = props;
@@ -200,6 +272,24 @@ export default function DeliveryReportIndex({
         null,
     );
     const [search, setSearch] = useState(filters.search || '');
+    const [isTableLoading, setIsTableLoading] = useState(false);
+
+    useEffect(() => {
+        const removeStart = router.on('start', (event) => {
+            if (event.detail.visit.url.pathname === deliveryReportIndex().url) {
+                setIsTableLoading(true);
+            }
+        });
+
+        const removeFinish = router.on('finish', () => {
+            setIsTableLoading(false);
+        });
+
+        return () => {
+            removeStart();
+            removeFinish();
+        };
+    }, []);
 
     const containerRef = useRef<HTMLDivElement>(null);
 
@@ -431,10 +521,16 @@ export default function DeliveryReportIndex({
         [filters],
     );
 
-    const handleExport = () => {
+    const handleExport = (exportFormat: 'xlsx' | 'csv' = 'xlsx') => {
         const queryParams = new URLSearchParams();
+        queryParams.append('format', exportFormat);
         Object.entries(filters).forEach(([key, value]) => {
-            if (value !== undefined && value !== null && value !== '') {
+            if (
+                key !== 'per_page' &&
+                value !== undefined &&
+                value !== null &&
+                value !== ''
+            ) {
                 if (Array.isArray(value)) {
                     value.forEach((v) =>
                         queryParams.append(`${key}[]`, String(v)),
@@ -444,7 +540,20 @@ export default function DeliveryReportIndex({
                 }
             }
         });
-        window.location.href = `/reports/delivery/export?${queryParams.toString()}`;
+        window.location.href = `${deliveryReportExport().url}?${queryParams.toString()}`;
+    };
+
+    const handlePerPageChange = (nextPerPage: number) => {
+        const newFilters: any = {
+            ...filters,
+            per_page: nextPerPage,
+        };
+
+        router.get(deliveryReportIndex().url, newFilters, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+        });
     };
 
     const debouncedSearch = useMemo(
@@ -471,12 +580,15 @@ export default function DeliveryReportIndex({
     };
 
     const activeSummary = useMemo(() => {
-        return summary.filter((item) => item.total > 0);
+        return (summary ?? []).filter((item) => item.total > 0);
     }, [summary]);
 
     const summaryGrandTotal = useMemo(() => {
-        return summary.reduce((acc, curr) => acc + curr.total, 0);
+        return (summary ?? []).reduce((acc, curr) => acc + curr.total, 0);
     }, [summary]);
+
+    const exceedsXlsxLimit =
+        specimens !== undefined && specimens.total > maxXlsxRows;
 
     return (
         <>
@@ -529,14 +641,50 @@ export default function DeliveryReportIndex({
                         >
                             Limpiar filtros
                         </Button>
-                        <Button
-                            variant="outline"
-                            className="h-10 gap-2"
-                            onClick={handleExport}
-                        >
-                            <Download className="h-4 w-4" />
-                            <span>Exportar a Excel</span>
-                        </Button>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <Button
+                                    variant="outline"
+                                    className="h-10 gap-2"
+                                >
+                                    <Download className="h-4 w-4" />
+                                    <span>Exportar</span>
+                                    <ChevronDown className="h-4 w-4 opacity-50" />
+                                </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                                {exceedsXlsxLimit ? (
+                                    <Tooltip>
+                                        <TooltipTrigger asChild>
+                                            <div>
+                                                <DropdownMenuItem disabled>
+                                                    <FileSpreadsheet className="mr-2 h-4 w-4" />
+                                                    Excel (.xlsx)
+                                                </DropdownMenuItem>
+                                            </div>
+                                        </TooltipTrigger>
+                                        <TooltipContent>
+                                            Supera el límite de{' '}
+                                            {maxXlsxRows.toLocaleString()} filas
+                                            para Excel. Use CSV.
+                                        </TooltipContent>
+                                    </Tooltip>
+                                ) : (
+                                    <DropdownMenuItem
+                                        onClick={() => handleExport('xlsx')}
+                                    >
+                                        <FileSpreadsheet className="mr-2 h-4 w-4" />
+                                        Excel (.xlsx)
+                                    </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem
+                                    onClick={() => handleExport('csv')}
+                                >
+                                    <FileText className="mr-2 h-4 w-4" />
+                                    CSV (Grandes volúmenes)
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
                     </div>
                 </div>
 
@@ -1058,473 +1206,544 @@ export default function DeliveryReportIndex({
                 </div>
 
                 {/* Table Content */}
-                <div className="space-y-4">
-                    <div
-                        ref={containerRef}
-                        className="rounded-md border bg-card"
-                    >
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead className="min-w-[180px]">
-                                        Cliente/Empresa
-                                    </TableHead>
-                                    <TableHead className="min-w-[120px]">
-                                        ID/RTN
-                                    </TableHead>
-                                    <TableHead className="min-w-[200px]">
-                                        Tipo de Muestra-Análisis
-                                    </TableHead>
-                                    <TableHead className="min-w-[120px]">
-                                        Categoría
-                                    </TableHead>
-                                    <TableHead className="min-w-[140px] text-center font-mono text-xs">
-                                        Código de la Muestra
-                                    </TableHead>
-                                    <TableHead className="min-w-[150px] text-center">
-                                        Patólogos
-                                    </TableHead>
-                                    <TableHead className="min-w-[130px] text-center">
-                                        Estado
-                                    </TableHead>
-                                    <TableHead className="min-w-[140px] text-center">
-                                        Fecha de Finalización
-                                    </TableHead>
-                                    <TableHead className="min-w-[110px] text-center">
-                                        Fecha de Ingreso
-                                    </TableHead>
-                                    <TableHead className="min-w-[140px] text-center">
-                                        Fecha Estimada Interna
-                                    </TableHead>
-                                    <TableHead className="min-w-[160px] bg-yellow-500/10 text-center font-bold text-yellow-950 dark:bg-yellow-500/20 dark:text-yellow-100">
-                                        Fecha Estimada de Entrega
-                                    </TableHead>
-                                    <TableHead className="min-w-[80px] text-right">
-                                        Total
-                                    </TableHead>
-                                    <TableHead className="w-[60px] text-center">
-                                        Ver
-                                    </TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {specimens.data.length === 0 ? (
-                                    <TableRow>
-                                        <TableCell
-                                            colSpan={13}
-                                            className="h-24 text-center text-muted-foreground"
-                                        >
-                                            No se encontraron muestras.
-                                        </TableCell>
-                                    </TableRow>
-                                ) : (
-                                    specimens.data.map((row) => {
-                                        const examItems =
-                                            row.examination_items &&
-                                            row.examination_items.length > 0
-                                                ? row.examination_items
-                                                : row.examination?.name
-                                                  ? [
-                                                        {
-                                                            name: row
-                                                                .examination
-                                                                .name,
-                                                            quantity: 1,
-                                                        },
-                                                    ]
-                                                  : [];
-                                        const estimatedInternal =
-                                            getEstimatedDate(row);
-                                        const estimatedDelivery =
-                                            getClientEstimatedDate(row);
+                <Deferred
+                    data={['specimens', 'summary']}
+                    fallback={<DeliveryReportSkeleton />}
+                >
+                    {specimens && (
+                        <>
+                            <div className="space-y-4">
+                                <div
+                                    ref={containerRef}
+                                    className={cn(
+                                        'relative rounded-md border bg-card transition-opacity duration-200',
+                                        isTableLoading &&
+                                            'pointer-events-none opacity-60',
+                                    )}
+                                >
+                                    {isTableLoading && (
+                                        <div className="absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/20">
+                                            <div className="h-full w-full animate-pulse bg-primary" />
+                                        </div>
+                                    )}
+                                    <Table>
+                                        <TableHeader>
+                                            <TableRow>
+                                                <TableHead className="min-w-[180px]">
+                                                    Cliente/Empresa
+                                                </TableHead>
+                                                <TableHead className="min-w-[120px]">
+                                                    ID/RTN
+                                                </TableHead>
+                                                <TableHead className="min-w-[200px]">
+                                                    Tipo de Muestra-Análisis
+                                                </TableHead>
+                                                <TableHead className="min-w-[120px]">
+                                                    Categoría
+                                                </TableHead>
+                                                <TableHead className="min-w-[140px] text-center font-mono text-xs">
+                                                    Código de la Muestra
+                                                </TableHead>
+                                                <TableHead className="min-w-[150px] text-center">
+                                                    Patólogos
+                                                </TableHead>
+                                                <TableHead className="min-w-[130px] text-center">
+                                                    Estado
+                                                </TableHead>
+                                                <TableHead className="min-w-[140px] text-center">
+                                                    Fecha de Finalización
+                                                </TableHead>
+                                                <TableHead className="min-w-[110px] text-center">
+                                                    Fecha de Ingreso
+                                                </TableHead>
+                                                <TableHead className="min-w-[140px] text-center">
+                                                    Fecha Estimada Interna
+                                                </TableHead>
+                                                <TableHead className="min-w-[160px] bg-yellow-500/10 text-center font-bold text-yellow-950 dark:bg-yellow-500/20 dark:text-yellow-100">
+                                                    Fecha Estimada de Entrega
+                                                </TableHead>
+                                                <TableHead className="min-w-[80px] text-right">
+                                                    Total
+                                                </TableHead>
+                                                <TableHead className="w-[60px] text-center">
+                                                    Ver
+                                                </TableHead>
+                                            </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                            {specimens.data.length === 0 ? (
+                                                <TableRow>
+                                                    <TableCell
+                                                        colSpan={13}
+                                                        className="h-24 text-center text-muted-foreground"
+                                                    >
+                                                        No se encontraron
+                                                        muestras.
+                                                    </TableCell>
+                                                </TableRow>
+                                            ) : (
+                                                specimens.data.map((row) => {
+                                                    const examItems =
+                                                        row.examination_items &&
+                                                        row.examination_items
+                                                            .length > 0
+                                                            ? row.examination_items
+                                                            : row.examination
+                                                                    ?.name
+                                                              ? [
+                                                                    {
+                                                                        name: row
+                                                                            .examination
+                                                                            .name,
+                                                                        quantity: 1,
+                                                                    },
+                                                                ]
+                                                              : [];
+                                                    const estimatedInternal =
+                                                        getEstimatedDate(row);
+                                                    const estimatedDelivery =
+                                                        getClientEstimatedDate(
+                                                            row,
+                                                        );
 
-                                        const expectedInternal =
-                                            estimatedInternal
-                                                ? format(
-                                                      estimatedInternal,
-                                                      'd/M/yy',
-                                                  )
-                                                : row.expected_internal_finalization_date
-                                                  ? format(
-                                                        new Date(
-                                                            row.expected_internal_finalization_date,
-                                                        ),
-                                                        'd/M/yy',
-                                                    )
-                                                  : 'N/A';
-                                        const expectedDelivery =
-                                            estimatedDelivery
-                                                ? format(
-                                                      estimatedDelivery,
-                                                      'd/M/yy',
-                                                  )
-                                                : row.expected_finalization_date
-                                                  ? format(
-                                                        new Date(
-                                                            row.expected_finalization_date,
-                                                        ),
-                                                        'd/M/yy',
-                                                    )
-                                                  : 'N/A';
-                                        const finalizedAtFormatted =
-                                            row.finalized_at
-                                                ? format(
-                                                      new Date(
-                                                          row.finalized_at,
-                                                      ),
-                                                      'd/M/yy',
-                                                  )
-                                                : 'N/A';
-
-                                        return (
-                                            <TableRow key={row.id}>
-                                                <TableCell className="font-medium">
-                                                    {row.customer_relation
-                                                        ?.name ?? 'N/A'}
-                                                </TableCell>
-                                                <TableCell>
-                                                    {row.customer_relation
-                                                        ?.id_number ?? 'N/A'}
-                                                </TableCell>
-                                                <TableCell className="text-xs">
-                                                    <div className="flex items-center gap-1.5 leading-tight">
-                                                        <span className="shrink-0 font-medium text-foreground">
-                                                            {row.type?.name ||
-                                                                'N/A'}
-                                                        </span>
-                                                        <span className="shrink-0 text-muted-foreground">
-                                                            -
-                                                        </span>
-                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                            {examItems.length >
-                                                            0 ? (
-                                                                examItems.map(
-                                                                    (
-                                                                        item,
-                                                                        idx,
-                                                                    ) => (
-                                                                        <span
-                                                                            key={
-                                                                                idx
-                                                                            }
-                                                                            className="inline-flex items-center gap-1"
-                                                                        >
-                                                                            <Badge
-                                                                                variant="outline"
-                                                                                className="h-4 shrink-0 px-1 py-0 font-mono text-[9px] font-semibold text-muted-foreground"
-                                                                            >
-                                                                                {
-                                                                                    item.quantity
-                                                                                }
-                                                                            </Badge>
-                                                                            <span
-                                                                                className="text-muted-foreground"
-                                                                                title={
-                                                                                    item.name
-                                                                                }
-                                                                            >
-                                                                                {
-                                                                                    item.name
-                                                                                }
-                                                                            </span>
-                                                                            {idx <
-                                                                                examItems.length -
-                                                                                    1 && (
-                                                                                <span className="text-muted-foreground">
-                                                                                    ,
-                                                                                </span>
-                                                                            )}
-                                                                        </span>
+                                                    const expectedInternal =
+                                                        estimatedInternal
+                                                            ? format(
+                                                                  estimatedInternal,
+                                                                  'd/M/yy',
+                                                              )
+                                                            : row.expected_internal_finalization_date
+                                                              ? format(
+                                                                    new Date(
+                                                                        row.expected_internal_finalization_date,
                                                                     ),
+                                                                    'd/M/yy',
                                                                 )
-                                                            ) : (
-                                                                <span className="text-muted-foreground">
-                                                                    {row
-                                                                        .examination
-                                                                        ?.name ||
-                                                                        'N/A'}
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </TableCell>
-                                                <TableCell>
-                                                    <div className="flex flex-col items-start gap-1">
-                                                        <Badge variant="outline">
-                                                            {row.category
-                                                                ?.name ?? 'N/A'}
-                                                        </Badge>
-                                                        {row.is_manual_delivery_date_enabled && (
-                                                            <Badge
-                                                                variant="outline"
-                                                                className="h-4 border-amber-300 bg-amber-50 px-1.5 py-0 text-[10px] font-normal text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
-                                                                title="Fecha de entrega al cliente personalizada"
-                                                            >
-                                                                Cli:{' '}
-                                                                {
-                                                                    row.delivery_date_quantity
-                                                                }{' '}
-                                                                {formatUnitSpanish(
-                                                                    row.delivery_date_unit ||
-                                                                        'days',
-                                                                )}{' '}
-                                                                (Manual)
-                                                            </Badge>
-                                                        )}
-                                                        {row.is_manual_delivery_date_intern_enabled && (
-                                                            <Badge
-                                                                variant="outline"
-                                                                className="h-4 border-purple-300 bg-purple-50 px-1.5 py-0 text-[10px] font-normal text-purple-800 dark:border-purple-800/60 dark:bg-purple-950/40 dark:text-purple-300"
-                                                                title="Fecha estimada interna personalizada"
-                                                            >
-                                                                Int:{' '}
-                                                                {
-                                                                    row.delivery_date_intern_quantity
-                                                                }{' '}
-                                                                {formatUnitSpanish(
-                                                                    row.delivery_date_intern_unit ||
-                                                                        'days',
-                                                                )}{' '}
-                                                                (Manual)
-                                                            </Badge>
-                                                        )}
-                                                    </div>
-                                                </TableCell>
-                                                <TableCell className="text-center font-mono text-xs font-semibold">
-                                                    {row.sequence_code}
-                                                </TableCell>
-                                                <TableCell className="text-center">
-                                                    {row.users &&
-                                                    row.users.length > 0 ? (
-                                                        <div className="flex flex-wrap items-center justify-center gap-1">
-                                                            {row.users
-                                                                .slice(0, 2)
-                                                                .map((user) => (
-                                                                    <Badge
-                                                                        key={
-                                                                            user.id
-                                                                        }
-                                                                        variant="outline"
-                                                                        className="max-w-[140px] truncate rounded-md border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-400"
-                                                                        title={
-                                                                            user.name
-                                                                        }
-                                                                    >
-                                                                        {
-                                                                            user.name
-                                                                        }
+                                                              : 'N/A';
+                                                    const expectedDelivery =
+                                                        estimatedDelivery
+                                                            ? format(
+                                                                  estimatedDelivery,
+                                                                  'd/M/yy',
+                                                              )
+                                                            : row.expected_finalization_date
+                                                              ? format(
+                                                                    new Date(
+                                                                        row.expected_finalization_date,
+                                                                    ),
+                                                                    'd/M/yy',
+                                                                )
+                                                              : 'N/A';
+                                                    const finalizedAtFormatted =
+                                                        row.finalized_at
+                                                            ? format(
+                                                                  new Date(
+                                                                      row.finalized_at,
+                                                                  ),
+                                                                  'd/M/yy',
+                                                              )
+                                                            : 'N/A';
+
+                                                    return (
+                                                        <TableRow key={row.id}>
+                                                            <TableCell className="font-medium">
+                                                                {row
+                                                                    .customer_relation
+                                                                    ?.name ??
+                                                                    'N/A'}
+                                                            </TableCell>
+                                                            <TableCell>
+                                                                {row
+                                                                    .customer_relation
+                                                                    ?.id_number ??
+                                                                    'N/A'}
+                                                            </TableCell>
+                                                            <TableCell className="text-xs">
+                                                                <div className="flex items-center gap-1.5 leading-tight">
+                                                                    <span className="shrink-0 font-medium text-foreground">
+                                                                        {row
+                                                                            .type
+                                                                            ?.name ||
+                                                                            'N/A'}
+                                                                    </span>
+                                                                    <span className="shrink-0 text-muted-foreground">
+                                                                        -
+                                                                    </span>
+                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                        {examItems.length >
+                                                                        0 ? (
+                                                                            examItems.map(
+                                                                                (
+                                                                                    item,
+                                                                                    idx,
+                                                                                ) => (
+                                                                                    <span
+                                                                                        key={
+                                                                                            idx
+                                                                                        }
+                                                                                        className="inline-flex items-center gap-1"
+                                                                                    >
+                                                                                        <Badge
+                                                                                            variant="outline"
+                                                                                            className="h-4 shrink-0 px-1 py-0 font-mono text-[9px] font-semibold text-muted-foreground"
+                                                                                        >
+                                                                                            {
+                                                                                                item.quantity
+                                                                                            }
+                                                                                        </Badge>
+                                                                                        <span
+                                                                                            className="text-muted-foreground"
+                                                                                            title={
+                                                                                                item.name
+                                                                                            }
+                                                                                        >
+                                                                                            {
+                                                                                                item.name
+                                                                                            }
+                                                                                        </span>
+                                                                                        {idx <
+                                                                                            examItems.length -
+                                                                                                1 && (
+                                                                                            <span className="text-muted-foreground">
+                                                                                                ,
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </span>
+                                                                                ),
+                                                                            )
+                                                                        ) : (
+                                                                            <span className="text-muted-foreground">
+                                                                                {row
+                                                                                    .examination
+                                                                                    ?.name ||
+                                                                                    'N/A'}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                            </TableCell>
+                                                            <TableCell>
+                                                                <div className="flex flex-col items-start gap-1">
+                                                                    <Badge variant="outline">
+                                                                        {row
+                                                                            .category
+                                                                            ?.name ??
+                                                                            'N/A'}
                                                                     </Badge>
-                                                                ))}
-                                                            {row.users.length >
-                                                                2 && (
-                                                                <Popover>
-                                                                    <PopoverTrigger
-                                                                        asChild
-                                                                    >
+                                                                    {row.is_manual_delivery_date_enabled && (
                                                                         <Badge
                                                                             variant="outline"
-                                                                            className="cursor-pointer rounded-md border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                                                            className="h-4 border-amber-300 bg-amber-50 px-1.5 py-0 text-[10px] font-normal text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                                                                            title="Fecha de entrega al cliente personalizada"
                                                                         >
-                                                                            +
-                                                                            {row
-                                                                                .users
-                                                                                .length -
-                                                                                2}
+                                                                            Cli:{' '}
+                                                                            {
+                                                                                row.delivery_date_quantity
+                                                                            }{' '}
+                                                                            {formatUnitSpanish(
+                                                                                row.delivery_date_unit ||
+                                                                                    'days',
+                                                                            )}{' '}
+                                                                            (Manual)
                                                                         </Badge>
-                                                                    </PopoverTrigger>
-                                                                    <PopoverContent
-                                                                        className="w-auto p-2"
-                                                                        align="center"
-                                                                    >
-                                                                        <div className="space-y-1">
-                                                                            <div className="border-b pb-1 text-xs font-semibold text-muted-foreground">
-                                                                                Patólogos
-                                                                                Asignados
+                                                                    )}
+                                                                    {row.is_manual_delivery_date_intern_enabled && (
+                                                                        <Badge
+                                                                            variant="outline"
+                                                                            className="h-4 border-purple-300 bg-purple-50 px-1.5 py-0 text-[10px] font-normal text-purple-800 dark:border-purple-800/60 dark:bg-purple-950/40 dark:text-purple-300"
+                                                                            title="Fecha estimada interna personalizada"
+                                                                        >
+                                                                            Int:{' '}
+                                                                            {
+                                                                                row.delivery_date_intern_quantity
+                                                                            }{' '}
+                                                                            {formatUnitSpanish(
+                                                                                row.delivery_date_intern_unit ||
+                                                                                    'days',
+                                                                            )}{' '}
+                                                                            (Manual)
+                                                                        </Badge>
+                                                                    )}
+                                                                </div>
+                                                            </TableCell>
+                                                            <TableCell className="text-center font-mono text-xs font-semibold">
+                                                                {
+                                                                    row.sequence_code
+                                                                }
+                                                            </TableCell>
+                                                            <TableCell className="text-center">
+                                                                {row.users &&
+                                                                row.users
+                                                                    .length >
+                                                                    0 ? (
+                                                                    <div className="flex flex-wrap items-center justify-center gap-1">
+                                                                        {row.users
+                                                                            .slice(
+                                                                                0,
+                                                                                2,
+                                                                            )
+                                                                            .map(
                                                                                 (
-                                                                                {
-                                                                                    row
-                                                                                        .users
-                                                                                        .length
-                                                                                }
-
-                                                                                )
-                                                                            </div>
-                                                                            <div className="flex flex-col gap-1 pt-1">
-                                                                                {row.users.map(
-                                                                                    (
-                                                                                        user,
-                                                                                    ) => (
-                                                                                        <div
-                                                                                            key={
-                                                                                                user.id
+                                                                                    user,
+                                                                                ) => (
+                                                                                    <Badge
+                                                                                        key={
+                                                                                            user.id
+                                                                                        }
+                                                                                        variant="outline"
+                                                                                        className="max-w-[140px] truncate rounded-md border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-400"
+                                                                                        title={
+                                                                                            user.name
+                                                                                        }
+                                                                                    >
+                                                                                        {
+                                                                                            user.name
+                                                                                        }
+                                                                                    </Badge>
+                                                                                ),
+                                                                            )}
+                                                                        {row
+                                                                            .users
+                                                                            .length >
+                                                                            2 && (
+                                                                            <Popover>
+                                                                                <PopoverTrigger
+                                                                                    asChild
+                                                                                >
+                                                                                    <Badge
+                                                                                        variant="outline"
+                                                                                        className="cursor-pointer rounded-md border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                                                                    >
+                                                                                        +
+                                                                                        {row
+                                                                                            .users
+                                                                                            .length -
+                                                                                            2}
+                                                                                    </Badge>
+                                                                                </PopoverTrigger>
+                                                                                <PopoverContent
+                                                                                    className="w-auto p-2"
+                                                                                    align="center"
+                                                                                >
+                                                                                    <div className="space-y-1">
+                                                                                        <div className="border-b pb-1 text-xs font-semibold text-muted-foreground">
+                                                                                            Patólogos
+                                                                                            Asignados
+                                                                                            (
+                                                                                            {
+                                                                                                row
+                                                                                                    .users
+                                                                                                    .length
                                                                                             }
-                                                                                            className="flex items-center gap-1.5 text-xs font-medium"
-                                                                                        >
-                                                                                            <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
-                                                                                            <span>
-                                                                                                {
-                                                                                                    user.name
-                                                                                                }
-                                                                                            </span>
+
+                                                                                            )
                                                                                         </div>
-                                                                                    ),
-                                                                                )}
-                                                                            </div>
-                                                                        </div>
-                                                                    </PopoverContent>
-                                                                </Popover>
-                                                            )}
-                                                        </div>
-                                                    ) : (
-                                                        <Badge
-                                                            variant="outline"
-                                                            className="border-dashed py-0.5 text-[10px] font-normal text-muted-foreground"
-                                                        >
-                                                            Sin asignar
-                                                        </Badge>
-                                                    )}
-                                                </TableCell>
-                                                <TableCell className="text-center">
-                                                    <Badge
-                                                        variant="outline"
-                                                        className={cn(
-                                                            'rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors',
-                                                            statusBadgeStyles[
-                                                                row.status
-                                                            ] ||
-                                                                'border-slate-200 bg-slate-50 text-slate-700',
-                                                        )}
-                                                    >
-                                                        {statusLabels[
-                                                            row.status
-                                                        ] || row.status}
-                                                    </Badge>
-                                                </TableCell>
-                                                <TableCell className="text-center text-xs text-muted-foreground">
-                                                    {finalizedAtFormatted}
-                                                </TableCell>
-                                                <TableCell className="text-center">
-                                                    {format(
-                                                        new Date(
-                                                            row.created_at,
-                                                        ),
-                                                        'd/M/yy',
-                                                    )}
-                                                </TableCell>
-                                                <TableCell className="text-center text-xs text-muted-foreground">
-                                                    <div className="flex items-center justify-center gap-1">
-                                                        <span>
-                                                            {expectedInternal}
-                                                        </span>
-                                                        {row.is_manual_delivery_date_intern_enabled && (
-                                                            <span
-                                                                className="rounded bg-purple-100 px-1 text-[9px] font-bold text-purple-700 dark:bg-purple-950/50 dark:text-purple-300"
-                                                                title="Fecha estimada interna personalizada manualmente"
-                                                            >
-                                                                M
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </TableCell>
-                                                <TableCell className="bg-yellow-500/[0.02] text-center font-bold">
-                                                    <div className="flex items-center justify-center gap-1">
-                                                        <span>
-                                                            {expectedDelivery}
-                                                        </span>
-                                                        {row.is_manual_delivery_date_enabled && (
-                                                            <span
-                                                                className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
-                                                                title="Fecha de entrega al cliente personalizada manualmente"
-                                                            >
-                                                                M
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </TableCell>
-                                                <TableCell className="text-right font-medium">
-                                                    1
-                                                </TableCell>
-                                                <TableCell className="text-center">
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-7 w-7"
-                                                        onClick={() =>
-                                                            handleViewDetails(
-                                                                row.id,
-                                                            )
-                                                        }
-                                                        title="Ver Detalle Muestra"
-                                                    >
-                                                        <Eye className="h-4 w-4" />
-                                                    </Button>
-                                                </TableCell>
-                                            </TableRow>
-                                        );
-                                    })
-                                )}
-                            </TableBody>
-                        </Table>
-                    </div>
+                                                                                        <div className="flex flex-col gap-1 pt-1">
+                                                                                            {row.users.map(
+                                                                                                (
+                                                                                                    user,
+                                                                                                ) => (
+                                                                                                    <div
+                                                                                                        key={
+                                                                                                            user.id
+                                                                                                        }
+                                                                                                        className="flex items-center gap-1.5 text-xs font-medium"
+                                                                                                    >
+                                                                                                        <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                                                                                                        <span>
+                                                                                                            {
+                                                                                                                user.name
+                                                                                                            }
+                                                                                                        </span>
+                                                                                                    </div>
+                                                                                                ),
+                                                                                            )}
+                                                                                        </div>
+                                                                                    </div>
+                                                                                </PopoverContent>
+                                                                            </Popover>
+                                                                        )}
+                                                                    </div>
+                                                                ) : (
+                                                                    <Badge
+                                                                        variant="outline"
+                                                                        className="border-dashed py-0.5 text-[10px] font-normal text-muted-foreground"
+                                                                    >
+                                                                        Sin
+                                                                        asignar
+                                                                    </Badge>
+                                                                )}
+                                                            </TableCell>
+                                                            <TableCell className="text-center">
+                                                                <Badge
+                                                                    variant="outline"
+                                                                    className={cn(
+                                                                        'rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors',
+                                                                        statusBadgeStyles[
+                                                                            row
+                                                                                .status
+                                                                        ] ||
+                                                                            'border-slate-200 bg-slate-50 text-slate-700',
+                                                                    )}
+                                                                >
+                                                                    {statusLabels[
+                                                                        row
+                                                                            .status
+                                                                    ] ||
+                                                                        row.status}
+                                                                </Badge>
+                                                            </TableCell>
+                                                            <TableCell className="text-center text-xs text-muted-foreground">
+                                                                {
+                                                                    finalizedAtFormatted
+                                                                }
+                                                            </TableCell>
+                                                            <TableCell className="text-center">
+                                                                {format(
+                                                                    new Date(
+                                                                        row.created_at,
+                                                                    ),
+                                                                    'd/M/yy',
+                                                                )}
+                                                            </TableCell>
+                                                            <TableCell className="text-center text-xs text-muted-foreground">
+                                                                <div className="flex items-center justify-center gap-1">
+                                                                    <span>
+                                                                        {
+                                                                            expectedInternal
+                                                                        }
+                                                                    </span>
+                                                                    {row.is_manual_delivery_date_intern_enabled && (
+                                                                        <span
+                                                                            className="rounded bg-purple-100 px-1 text-[9px] font-bold text-purple-700 dark:bg-purple-950/50 dark:text-purple-300"
+                                                                            title="Fecha estimada interna personalizada manualmente"
+                                                                        >
+                                                                            M
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </TableCell>
+                                                            <TableCell className="bg-yellow-500/[0.02] text-center font-bold">
+                                                                <div className="flex items-center justify-center gap-1">
+                                                                    <span>
+                                                                        {
+                                                                            expectedDelivery
+                                                                        }
+                                                                    </span>
+                                                                    {row.is_manual_delivery_date_enabled && (
+                                                                        <span
+                                                                            className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                                                                            title="Fecha de entrega al cliente personalizada manualmente"
+                                                                        >
+                                                                            M
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </TableCell>
+                                                            <TableCell className="text-right font-medium">
+                                                                1
+                                                            </TableCell>
+                                                            <TableCell className="text-center">
+                                                                <Button
+                                                                    variant="ghost"
+                                                                    size="icon"
+                                                                    className="h-7 w-7"
+                                                                    onClick={() =>
+                                                                        handleViewDetails(
+                                                                            row.id,
+                                                                        )
+                                                                    }
+                                                                    title="Ver Detalle Muestra"
+                                                                >
+                                                                    <Eye className="h-4 w-4" />
+                                                                </Button>
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    );
+                                                })
+                                            )}
+                                        </TableBody>
+                                    </Table>
+                                </div>
 
-                    <Pagination
-                        links={specimens.links}
-                        meta={{
-                            from: specimens.from,
-                            to: specimens.to,
-                            total: specimens.total,
-                        }}
-                    />
-                </div>
+                                <Pagination
+                                    links={specimens.links}
+                                    meta={{
+                                        from: specimens.from,
+                                        to: specimens.to,
+                                        total: specimens.total,
+                                    }}
+                                    perPageOptions={[15, 25, 50, 100]}
+                                    currentPerPage={
+                                        specimens.per_page ||
+                                        filters.per_page ||
+                                        15
+                                    }
+                                    onPerPageChange={handlePerPageChange}
+                                />
+                            </div>
 
-                {/* Summary Breakdown table */}
-                {activeSummary.length > 0 && (
-                    <div className="mt-8 max-w-lg rounded-lg border bg-card p-6 shadow-sm">
-                        <h3 className="mb-4 flex items-center gap-2 text-lg font-bold text-primary">
-                            <Layers className="h-5 w-5" />
-                            Resumen por tipo de Muestra y Análisis
-                        </h3>
-                        <div className="overflow-hidden rounded-md border bg-card">
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHead>Tipo de Muestra</TableHead>
-                                        <TableHead>Tipo de Análisis</TableHead>
-                                        <TableHead className="w-[100px] text-right">
-                                            Total
-                                        </TableHead>
-                                    </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                    {activeSummary.map((item, idx) => (
-                                        <TableRow key={idx}>
-                                            <TableCell className="text-xs font-medium">
-                                                {item.specimen_type_name}
-                                            </TableCell>
-                                            <TableCell className="text-xs">
-                                                {item.examination_name}
-                                            </TableCell>
-                                            <TableCell className="text-right font-semibold">
-                                                {item.total}
-                                            </TableCell>
-                                        </TableRow>
-                                    ))}
-                                    <TableRow className="bg-primary/5 font-bold text-primary hover:bg-primary/5">
-                                        <TableCell
-                                            colSpan={2}
-                                            className="text-right"
-                                        >
-                                            Total
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            {summaryGrandTotal}
-                                        </TableCell>
-                                    </TableRow>
-                                </TableBody>
-                            </Table>
-                        </div>
-                    </div>
-                )}
+                            {/* Summary Breakdown table */}
+                            {activeSummary.length > 0 && (
+                                <div className="mt-8 max-w-lg rounded-lg border bg-card p-6 shadow-sm">
+                                    <h3 className="mb-4 flex items-center gap-2 text-lg font-bold text-primary">
+                                        <Layers className="h-5 w-5" />
+                                        Resumen por tipo de Muestra y Análisis
+                                    </h3>
+                                    <div className="overflow-hidden rounded-md border bg-card">
+                                        <Table>
+                                            <TableHeader>
+                                                <TableRow>
+                                                    <TableHead>
+                                                        Tipo de Muestra
+                                                    </TableHead>
+                                                    <TableHead>
+                                                        Tipo de Análisis
+                                                    </TableHead>
+                                                    <TableHead className="w-[100px] text-right">
+                                                        Total
+                                                    </TableHead>
+                                                </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                                {activeSummary.map(
+                                                    (item, idx) => (
+                                                        <TableRow key={idx}>
+                                                            <TableCell className="text-xs font-medium">
+                                                                {
+                                                                    item.specimen_type_name
+                                                                }
+                                                            </TableCell>
+                                                            <TableCell className="text-xs">
+                                                                {
+                                                                    item.examination_name
+                                                                }
+                                                            </TableCell>
+                                                            <TableCell className="text-right font-semibold">
+                                                                {item.total}
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    ),
+                                                )}
+                                                <TableRow className="bg-primary/5 font-bold text-primary hover:bg-primary/5">
+                                                    <TableCell
+                                                        colSpan={2}
+                                                        className="text-right"
+                                                    >
+                                                        Total
+                                                    </TableCell>
+                                                    <TableCell className="text-right">
+                                                        {summaryGrandTotal}
+                                                    </TableCell>
+                                                </TableRow>
+                                            </TableBody>
+                                        </Table>
+                                    </div>
+                                </div>
+                            )}
+                        </>
+                    )}
+                </Deferred>
             </div>
 
             {/* Specimen View Drawer */}

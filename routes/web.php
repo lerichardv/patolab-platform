@@ -228,6 +228,7 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
     Route::post('rentals/{rental}/pay', [RentalController::class, 'pay'])->name('rentals.pay');
 
     Route::get('specimens-balance', [SpecimenBalanceController::class, 'index'])->name('specimens-balance.index');
+    Route::get('specimens-balance/load-more', [SpecimenBalanceController::class, 'loadMore'])->name('specimens-balance.load-more');
     Route::get('specimens-balance/unassigned-list', [SpecimenBalanceController::class, 'unassignedList'])->name('specimens-balance.unassigned-list');
     Route::get('specimens-balance/expired-list', [SpecimenBalanceController::class, 'expiredList'])->name('specimens-balance.expired-list');
     Route::get('specimens-balance/durations-data', [SpecimenBalanceController::class, 'durationsData'])->name('specimens-balance.durations-data');

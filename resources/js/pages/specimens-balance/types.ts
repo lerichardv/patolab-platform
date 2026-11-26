@@ -50,6 +50,14 @@ export interface WorkloadMetric {
     formatted_time: string;
 }
 
+export interface CellPaginationMeta {
+    current_page: number;
+    per_page: number;
+    total: number;
+    has_more: boolean;
+    next_page: number | null;
+}
+
 export interface PathologistRowData {
     user: {
         id: number;
@@ -64,6 +72,7 @@ export interface PathologistRowData {
         {
             specimens: SpecimenItem[];
             workload: WorkloadMetric;
+            pagination?: CellPaginationMeta;
         }
     >;
 }
@@ -71,6 +80,7 @@ export interface PathologistRowData {
 export interface UnassignedRowData {
     total_specimens: number;
     days: Record<string, SpecimenItem[]>;
+    pagination?: Record<string, CellPaginationMeta>;
 }
 
 export interface ExaminationOption {

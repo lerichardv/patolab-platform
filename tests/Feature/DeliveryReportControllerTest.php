@@ -294,3 +294,75 @@ test('delivery report shows matching expected dates when specimen is rescheduled
 
     Carbon::setTestNow();
 });
+
+test('delivery report paginates across multiple pages while keeping full summary totals', function () {
+    $createdSpecimens = [];
+    for ($i = 1; $i <= 20; $i++) {
+        $createdSpecimens[] = Specimen::create([
+            'sequence_code' => sprintf('BIO-PAGE-%04d-2026', $i),
+            'customer' => $this->customer->id,
+            'specimen_type' => $this->specimenType->id,
+            'specimen_type_examination' => $this->examination->id,
+            'specimen_category' => $this->category->id,
+            'referrer' => $this->referrer->id,
+            'priority_id' => $this->priority->id,
+            'status' => 'received',
+        ]);
+    }
+
+    // 1 existing specimen in beforeEach + 20 created = 21 total
+    $page1 = $this->actingAs($this->user)->get(route('reports.delivery.index', [
+        'per_page' => 15,
+        'page' => 1,
+    ]));
+
+    $page1->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('reports/delivery/index')
+            ->has('specimens.data', 15)
+            ->where('specimens.total', 21)
+            ->where('specimens.per_page', 15)
+            ->where('specimens.current_page', 1)
+            ->where('summary.0.total', 21)
+        );
+
+    $page2 = $this->actingAs($this->user)->get(route('reports.delivery.index', [
+        'per_page' => 15,
+        'page' => 2,
+    ]));
+
+    $page2->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('reports/delivery/index')
+            ->has('specimens.data', 6)
+            ->where('specimens.total', 21)
+            ->where('specimens.current_page', 2)
+            ->where('summary.0.total', 21)
+        );
+});
+
+test('delivery report defers specimens and summary on initial request when test_defer is set', function () {
+    $response = $this->actingAs($this->user)->get(route('reports.delivery.index', [
+        'test_defer' => 1,
+    ]));
+
+    $response->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('reports/delivery/index')
+            ->missing('specimens')
+            ->missing('summary')
+        );
+});
+
+test('authenticated user can stream delivery report as csv', function () {
+    $response = $this->actingAs($this->user)->get(route('reports.delivery.export', [
+        'format' => 'csv',
+    ]));
+
+    $response->assertOk();
+    expect($response->headers->get('Content-Disposition'))->toContain('.csv');
+
+    $csv = $response->streamedContent();
+    expect($csv)->toContain('BIO-0001-2026');
+    expect($csv)->toContain('Dr. Jane Doe');
+});

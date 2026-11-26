@@ -1,4 +1,4 @@
-import { Head, router, usePage } from '@inertiajs/react';
+import { Deferred, Head, router, usePage } from '@inertiajs/react';
 import debounce from 'lodash/debounce';
 import {
     Calendar,
@@ -8,8 +8,20 @@ import {
     Layers,
     UserPlus,
 } from 'lucide-react';
-import React, { lazy, Suspense, useCallback, useMemo, useState } from 'react';
-import { index as specimenBalanceIndex } from '@/actions/App/Http/Controllers/SpecimenBalanceController';
+import React, {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from 'react';
+import { toast } from 'sonner';
+import {
+    index as specimenBalanceIndex,
+    loadMore as loadMoreBalanceCell,
+} from '@/actions/App/Http/Controllers/SpecimenBalanceController';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
@@ -19,6 +31,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Skeleton } from '@/components/ui/skeleton';
 const SpecimenViewSheet = lazy(
     () => import('../specimens/specimen-view-sheet'),
 );
@@ -43,22 +56,58 @@ import type {
 } from './types';
 
 interface PageProps {
-    calendarDays: CalendarDay[];
+    calendarDays?: CalendarDay[];
     today: string;
-    unassignedRow: UnassignedRowData;
-    pathologistRows: PathologistRowData[];
+    unassignedRow?: UnassignedRowData;
+    pathologistRows?: PathologistRowData[];
     pathologists: { id: number; name: string; email: string }[];
     durationsMap: Record<number, Record<number, number>>;
-    summary: BalanceSummary;
+    summary?: BalanceSummary;
     filterOptions: FilterOptions;
     filters: BalanceFilters;
+}
+
+function BalanceBoardSkeleton() {
+    return (
+        <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                    <div
+                        key={i}
+                        className="rounded-lg border bg-card p-5 shadow-xs"
+                    >
+                        <Skeleton className="mb-3 h-4 w-32" />
+                        <Skeleton className="mb-2 h-8 w-20" />
+                        <Skeleton className="h-3 w-48" />
+                    </div>
+                ))}
+            </div>
+            <div className="rounded-lg border bg-card p-4">
+                <div className="space-y-3">
+                    {Array.from({ length: 4 }).map((_, rowIdx) => (
+                        <div key={rowIdx} className="flex items-center gap-4">
+                            <Skeleton className="h-24 w-52 shrink-0 rounded-md" />
+                            <div className="flex flex-1 gap-3 overflow-hidden">
+                                {Array.from({ length: 4 }).map((_, colIdx) => (
+                                    <Skeleton
+                                        key={colIdx}
+                                        className="h-24 w-64 shrink-0 rounded-md"
+                                    />
+                                ))}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        </div>
+    );
 }
 
 export default function SpecimensBalancePage({
     calendarDays,
     today,
-    unassignedRow,
-    pathologistRows,
+    unassignedRow: initialUnassignedRow,
+    pathologistRows: initialPathologistRows,
     pathologists,
     summary,
     filterOptions,
@@ -76,10 +125,40 @@ export default function SpecimensBalancePage({
     const [prevServerFilters, setPrevServerFilters] = useState(serverFilters);
     const [showUnassigned, setShowUnassigned] = useState(false);
 
+    // Local mutable board state supporting incremental horizontal cell pagination
+    const [unassignedRow, setUnassignedRow] = useState<
+        UnassignedRowData | undefined
+    >(initialUnassignedRow);
+    const [pathologistRows, setPathologistRows] = useState<
+        PathologistRowData[] | undefined
+    >(initialPathologistRows);
+    const [prevServerRows, setPrevServerRows] = useState({
+        initialUnassignedRow,
+        initialPathologistRows,
+    });
+    const [loadingMoreByCell, setLoadingMoreByCell] = useState<
+        Record<string, boolean>
+    >({});
+    const inFlightCellRequestsRef = useRef<Set<string>>(new Set());
+
     if (prevServerFilters !== serverFilters) {
         setPrevServerFilters(serverFilters);
         setFilters(serverFilters || {});
     }
+
+    if (
+        prevServerRows.initialUnassignedRow !== initialUnassignedRow ||
+        prevServerRows.initialPathologistRows !== initialPathologistRows
+    ) {
+        setPrevServerRows({ initialUnassignedRow, initialPathologistRows });
+        setUnassignedRow(initialUnassignedRow);
+        setPathologistRows(initialPathologistRows);
+        setLoadingMoreByCell({});
+    }
+
+    useEffect(() => {
+        inFlightCellRequestsRef.current.clear();
+    }, [initialUnassignedRow, initialPathologistRows]);
 
     // Sheet states
     const [isDurationSheetOpen, setIsDurationSheetOpen] = useState(false);
@@ -314,6 +393,146 @@ export default function SpecimensBalancePage({
         setIsEditSheetOpen(true);
     };
 
+    const handleLoadMoreCell = useCallback(
+        async (userId: number | 'unassigned', date: string) => {
+            const cellKey = `${userId}_${date}`;
+
+            if (inFlightCellRequestsRef.current.has(cellKey)) {
+                return;
+            }
+
+            const currentPagination =
+                userId === 'unassigned'
+                    ? unassignedRow?.pagination?.[date]
+                    : pathologistRows?.find((r) => r.user.id === userId)?.days[
+                          date
+                      ]?.pagination;
+
+            if (!currentPagination?.has_more || !currentPagination.next_page) {
+                return;
+            }
+
+            inFlightCellRequestsRef.current.add(cellKey);
+            setLoadingMoreByCell((prev) => ({ ...prev, [cellKey]: true }));
+
+            try {
+                const params = new URLSearchParams();
+                params.set('user_id', String(userId));
+                params.set('date', date);
+                params.set('page', String(currentPagination.next_page));
+
+                Object.entries(filters).forEach(([key, value]) => {
+                    if (!value || value === 'all') {
+                        return;
+                    }
+
+                    if (Array.isArray(value)) {
+                        value.forEach((v) =>
+                            params.append(`${key}[]`, String(v)),
+                        );
+                    } else {
+                        params.set(key, String(value));
+                    }
+                });
+
+                const response = await fetch(
+                    `${loadMoreBalanceCell().url}?${params.toString()}`,
+                    {
+                        headers: {
+                            Accept: 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                    },
+                );
+
+                if (!response.ok) {
+                    throw new Error('Error al cargar más muestras');
+                }
+
+                const payload = await response.json();
+                const incomingSpecimens: SpecimenItem[] =
+                    payload.specimens || [];
+
+                if (userId === 'unassigned') {
+                    setUnassignedRow((prev) => {
+                        if (!prev) {
+                            return prev;
+                        }
+
+                        const existing = prev.days[date] || [];
+                        const existingIds = new Set(existing.map((s) => s.id));
+                        const merged = [
+                            ...existing,
+                            ...incomingSpecimens.filter(
+                                (s) => !existingIds.has(s.id),
+                            ),
+                        ];
+
+                        return {
+                            ...prev,
+                            days: {
+                                ...prev.days,
+                                [date]: merged,
+                            },
+                            pagination: {
+                                ...(prev.pagination || {}),
+                                [date]: payload.pagination,
+                            },
+                        };
+                    });
+                } else {
+                    setPathologistRows((prevRows) =>
+                        prevRows?.map((row) => {
+                            if (row.user.id !== userId) {
+                                return row;
+                            }
+
+                            const dayData = row.days[date];
+
+                            if (!dayData) {
+                                return row;
+                            }
+
+                            const existing = dayData.specimens || [];
+                            const existingIds = new Set(
+                                existing.map((s) => s.id),
+                            );
+                            const merged = [
+                                ...existing,
+                                ...incomingSpecimens.filter(
+                                    (s) => !existingIds.has(s.id),
+                                ),
+                            ];
+
+                            return {
+                                ...row,
+                                days: {
+                                    ...row.days,
+                                    [date]: {
+                                        ...dayData,
+                                        specimens: merged,
+                                        pagination: payload.pagination,
+                                    },
+                                },
+                            };
+                        }),
+                    );
+                }
+            } catch {
+                toast.error(
+                    'No se pudieron cargar más muestras para esta celda.',
+                );
+            } finally {
+                inFlightCellRequestsRef.current.delete(cellKey);
+                setLoadingMoreByCell((prev) => ({
+                    ...prev,
+                    [cellKey]: false,
+                }));
+            }
+        },
+        [unassignedRow, pathologistRows, filters],
+    );
+
     return (
         <>
             <Head title="Balance de Muestras" />
@@ -343,24 +562,13 @@ export default function SpecimensBalancePage({
                     )}
                 </div>
 
-                {/* Summary Cards */}
-                {summary && (
-                    <BalanceSummaryCards
-                        summary={summary}
-                        onOpenUnassignedSheet={() =>
-                            setIsUnassignedSheetOpen(true)
-                        }
-                        onOpenExpiredSheet={() => setIsExpiredSheetOpen(true)}
-                    />
-                )}
-
                 {/* Filters Bar */}
                 <BalanceFiltersBar
                     filters={filters}
                     filterOptions={filterOptions}
                     pathologists={pathologists}
                     showUnassigned={showUnassigned}
-                    unassignedCount={unassignedRow.total_specimens}
+                    unassignedCount={unassignedRow?.total_specimens ?? 0}
                     isSelectionMode={isSelectionMode}
                     onToggleSelectionMode={(enabled) => {
                         setIsSelectionMode(enabled);
@@ -378,112 +586,156 @@ export default function SpecimensBalancePage({
                     onScrollToToday={handleScrollToToday}
                 />
 
-                {/* Bulk Selection Bar (consistent with Kanban) */}
-                {isSelectionMode && (
-                    <div className="flex w-full flex-col justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50 p-2 px-3 select-none sm:flex-row sm:items-center sm:p-0 sm:py-1 sm:pr-1 sm:pl-3 dark:border-border/60 dark:bg-muted/10">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:flex-nowrap sm:text-sm">
-                            <span>
-                                <span className="font-semibold text-primary">
-                                    {selectedIds.length}
-                                </span>{' '}
-                                <span className="sm:hidden">
-                                    {selectedIds.length === 1
-                                        ? 'seleccionada'
-                                        : 'seleccionadas'}
-                                </span>
-                                <span className="hidden sm:inline">
-                                    {selectedIds.length === 1
-                                        ? 'muestra seleccionada'
-                                        : 'muestras seleccionadas'}
-                                </span>
-                            </span>
-                            {visibleSpecimenIds.length > 0 && (
-                                <>
-                                    <span className="text-muted-foreground/30">
-                                        |
-                                    </span>
-                                    <Button
-                                        type="button"
-                                        variant="link"
-                                        onClick={handleSelectAllVisible}
-                                        className="h-auto p-0 text-xs font-semibold text-primary transition-colors hover:text-primary/80 sm:text-sm"
-                                    >
-                                        <span className="sm:hidden">
-                                            {isAllVisibleSelected
-                                                ? 'Deseleccionar'
-                                                : 'Seleccionar todas'}
-                                        </span>
-                                        <span className="hidden sm:inline">
-                                            {isAllVisibleSelected
-                                                ? 'Deseleccionar todas'
-                                                : 'Seleccionar todas'}
-                                        </span>
-                                    </Button>
-                                </>
+                <Deferred
+                    data={[
+                        'calendarDays',
+                        'unassignedRow',
+                        'pathologistRows',
+                        'summary',
+                    ]}
+                    fallback={<BalanceBoardSkeleton />}
+                >
+                    {calendarDays && unassignedRow && pathologistRows && (
+                        <>
+                            {/* Summary Cards */}
+                            {summary && (
+                                <BalanceSummaryCards
+                                    summary={summary}
+                                    onOpenUnassignedSheet={() =>
+                                        setIsUnassignedSheetOpen(true)
+                                    }
+                                    onOpenExpiredSheet={() =>
+                                        setIsExpiredSheetOpen(true)
+                                    }
+                                />
                             )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                            {canManage && (
-                                <DropdownMenu>
-                                    <DropdownMenuTrigger asChild>
-                                        <Button
-                                            disabled={selectedIds.length === 0}
-                                            className="flex h-8 w-full items-center gap-2 px-3 text-xs sm:w-auto sm:px-4"
-                                        >
-                                            <Layers className="h-4 w-4" />{' '}
-                                            Acciones en Bulk{' '}
-                                            <ChevronDown className="h-4 w-4" />
-                                        </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent
-                                        align="end"
-                                        className="w-56"
-                                    >
-                                        <DropdownMenuLabel>
-                                            Acciones en Lote
-                                        </DropdownMenuLabel>
-                                        <DropdownMenuSeparator />
 
-                                        <DropdownMenuItem
-                                            onClick={() => {
-                                                setBulkActionType('move_date');
-                                                setIsBulkActionSheetOpen(true);
-                                            }}
-                                        >
-                                            <Calendar className="mr-2 h-4 w-4" />
-                                            <span>Mover a Fecha</span>
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem
-                                            onClick={() => {
-                                                setBulkActionType(
-                                                    'assign_pathologist',
-                                                );
-                                                setIsBulkActionSheetOpen(true);
-                                            }}
-                                        >
-                                            <UserPlus className="mr-2 h-4 w-4" />
-                                            <span>Asignar a Patólogo</span>
-                                        </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
+                            {/* Bulk Selection Bar (consistent with Kanban) */}
+                            {isSelectionMode && (
+                                <div className="flex w-full flex-col justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50 p-2 px-3 select-none sm:flex-row sm:items-center sm:p-0 sm:py-1 sm:pr-1 sm:pl-3 dark:border-border/60 dark:bg-muted/10">
+                                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:flex-nowrap sm:text-sm">
+                                        <span>
+                                            <span className="font-semibold text-primary">
+                                                {selectedIds.length}
+                                            </span>{' '}
+                                            <span className="sm:hidden">
+                                                {selectedIds.length === 1
+                                                    ? 'seleccionada'
+                                                    : 'seleccionadas'}
+                                            </span>
+                                            <span className="hidden sm:inline">
+                                                {selectedIds.length === 1
+                                                    ? 'muestra seleccionada'
+                                                    : 'muestras seleccionadas'}
+                                            </span>
+                                        </span>
+                                        {visibleSpecimenIds.length > 0 && (
+                                            <>
+                                                <span className="text-muted-foreground/30">
+                                                    |
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    variant="link"
+                                                    onClick={
+                                                        handleSelectAllVisible
+                                                    }
+                                                    className="h-auto p-0 text-xs font-semibold text-primary transition-colors hover:text-primary/80 sm:text-sm"
+                                                >
+                                                    <span className="sm:hidden">
+                                                        {isAllVisibleSelected
+                                                            ? 'Deseleccionar'
+                                                            : 'Seleccionar todas'}
+                                                    </span>
+                                                    <span className="hidden sm:inline">
+                                                        {isAllVisibleSelected
+                                                            ? 'Deseleccionar todas'
+                                                            : 'Seleccionar todas'}
+                                                    </span>
+                                                </Button>
+                                            </>
+                                        )}
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                        {canManage && (
+                                            <DropdownMenu>
+                                                <DropdownMenuTrigger asChild>
+                                                    <Button
+                                                        disabled={
+                                                            selectedIds.length ===
+                                                            0
+                                                        }
+                                                        className="flex h-8 w-full items-center gap-2 px-3 text-xs sm:w-auto sm:px-4"
+                                                    >
+                                                        <Layers className="h-4 w-4" />{' '}
+                                                        Acciones en Bulk{' '}
+                                                        <ChevronDown className="h-4 w-4" />
+                                                    </Button>
+                                                </DropdownMenuTrigger>
+                                                <DropdownMenuContent
+                                                    align="end"
+                                                    className="w-56"
+                                                >
+                                                    <DropdownMenuLabel>
+                                                        Acciones en Lote
+                                                    </DropdownMenuLabel>
+                                                    <DropdownMenuSeparator />
+
+                                                    <DropdownMenuItem
+                                                        onClick={() => {
+                                                            setBulkActionType(
+                                                                'move_date',
+                                                            );
+                                                            setIsBulkActionSheetOpen(
+                                                                true,
+                                                            );
+                                                        }}
+                                                    >
+                                                        <Calendar className="mr-2 h-4 w-4" />
+                                                        <span>
+                                                            Mover a Fecha
+                                                        </span>
+                                                    </DropdownMenuItem>
+                                                    <DropdownMenuItem
+                                                        onClick={() => {
+                                                            setBulkActionType(
+                                                                'assign_pathologist',
+                                                            );
+                                                            setIsBulkActionSheetOpen(
+                                                                true,
+                                                            );
+                                                        }}
+                                                    >
+                                                        <UserPlus className="mr-2 h-4 w-4" />
+                                                        <span>
+                                                            Asignar a Patólogo
+                                                        </span>
+                                                    </DropdownMenuItem>
+                                                </DropdownMenuContent>
+                                            </DropdownMenu>
+                                        )}
+                                    </div>
+                                </div>
                             )}
-                        </div>
-                    </div>
-                )}
 
-                {/* Main 2D Calendar Board */}
-                <BalanceBoard
-                    calendarDays={calendarDays}
-                    unassignedRow={unassignedRow}
-                    pathologistRows={pathologistRows}
-                    showUnassigned={showUnassigned}
-                    canManage={canManage}
-                    isSelectionMode={isSelectionMode}
-                    selectedIds={selectedIds}
-                    onToggleSelect={handleToggleSelectSpecimen}
-                    onViewSpecimen={handleViewSpecimen}
-                    onEditSpecimen={handleEditSpecimen}
-                />
+                            {/* Main 2D Calendar Board */}
+                            <BalanceBoard
+                                calendarDays={calendarDays}
+                                unassignedRow={unassignedRow}
+                                pathologistRows={pathologistRows}
+                                showUnassigned={showUnassigned}
+                                canManage={canManage}
+                                isSelectionMode={isSelectionMode}
+                                selectedIds={selectedIds}
+                                loadingMoreByCell={loadingMoreByCell}
+                                onLoadMoreCell={handleLoadMoreCell}
+                                onToggleSelect={handleToggleSelectSpecimen}
+                                onViewSpecimen={handleViewSpecimen}
+                                onEditSpecimen={handleEditSpecimen}
+                            />
+                        </>
+                    )}
+                </Deferred>
             </div>
 
             {/* Duration Settings Sheet with internal Shadow Loader */}
@@ -593,7 +845,7 @@ export default function SpecimensBalancePage({
                 }
                 initialAction={bulkActionType}
                 pathologists={pathologists}
-                calendarDays={calendarDays}
+                calendarDays={calendarDays ?? []}
                 onSuccess={() => {
                     setIsSelectionMode(false);
                     setSelectedIds([]);

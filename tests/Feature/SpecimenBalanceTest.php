@@ -1350,3 +1350,113 @@ test('expiredList and unassignedList support sort_field and sort_direction', fun
 
     Carbon::setTestNow();
 });
+
+test('balance board paginates cells horizontally and loads subsequent pages incrementally via load-more', function () {
+    Carbon::setTestNow('2026-10-12 09:00:00'); // Monday -> intern 3 weekdays = 2026-10-15
+
+    $targetDate = '2026-10-15';
+
+    // Create 20 specimens assigned to Dr. Carlos on the same date
+    for ($i = 1; $i <= 20; $i++) {
+        $specimen = Specimen::create([
+            'sequence_code' => sprintf('B-P1-%04d-2026', $i),
+            'customer' => $this->customer->id,
+            'specimen_type' => $this->specimenType->id,
+            'specimen_type_examination' => $this->examination1->id,
+            'specimen_category' => $this->category->id,
+            'referrer' => $this->referrer->id,
+            'priority_id' => $this->priority->id,
+            'status' => 'received',
+            'active' => true,
+        ]);
+        $specimen->users()->attach($this->pathologistUser1->id, [
+            'assigned_by' => $this->adminUser->id,
+            'macroscopy_access' => true,
+            'microscopy_access' => true,
+        ]);
+    }
+
+    // Create 18 unassigned specimens on the same date
+    for ($i = 1; $i <= 18; $i++) {
+        Specimen::create([
+            'sequence_code' => sprintf('B-UN-%04d-2026', $i),
+            'customer' => $this->customer->id,
+            'specimen_type' => $this->specimenType->id,
+            'specimen_type_examination' => $this->examination1->id,
+            'specimen_category' => $this->category->id,
+            'referrer' => $this->referrer->id,
+            'priority_id' => $this->priority->id,
+            'status' => 'received',
+            'active' => true,
+        ]);
+    }
+
+    $response = $this->actingAs($this->adminUser)
+        ->get(route('specimens-balance.index'))
+        ->assertSuccessful();
+
+    $props = $response->viewData('page')['props'];
+    $carlosRow = collect($props['pathologistRows'])->firstWhere('user.id', $this->pathologistUser1->id);
+    $carlosCell = $carlosRow['days'][$targetDate];
+
+    // Page 1 returns 15 specimens while keeping total_specimens=20 and full workload (20 * 30m = 600m)
+    expect($carlosRow['total_specimens'])->toBe(20)
+        ->and($carlosCell['specimens'])->toHaveCount(15)
+        ->and($carlosCell['workload']['total_minutes'])->toBe(600)
+        ->and($carlosCell['pagination']['total'])->toBe(20)
+        ->and($carlosCell['pagination']['has_more'])->toBeTrue()
+        ->and($carlosCell['pagination']['next_page'])->toBe(2);
+
+    $unassignedRow = $props['unassignedRow'];
+    expect($unassignedRow['total_specimens'])->toBe(18)
+        ->and($unassignedRow['days'][$targetDate])->toHaveCount(15)
+        ->and($unassignedRow['pagination'][$targetDate]['total'])->toBe(18)
+        ->and($unassignedRow['pagination'][$targetDate]['has_more'])->toBeTrue();
+
+    $page1Ids = collect($carlosCell['specimens'])->pluck('id')->all();
+
+    // Load page 2 for Dr. Carlos's cell
+    $loadMorePathologist = $this->actingAs($this->adminUser)
+        ->getJson(route('specimens-balance.load-more', [
+            'user_id' => (string) $this->pathologistUser1->id,
+            'date' => $targetDate,
+            'page' => 2,
+        ]))
+        ->assertSuccessful()
+        ->assertJsonCount(5, 'specimens')
+        ->assertJsonPath('pagination.total', 20)
+        ->assertJsonPath('pagination.has_more', false)
+        ->assertJsonPath('pagination.next_page', null);
+
+    $page2Ids = collect($loadMorePathologist->json('specimens'))->pluck('id')->all();
+    expect(array_intersect($page1Ids, $page2Ids))->toBeEmpty();
+
+    // Load page 2 for unassigned cell
+    $this->actingAs($this->adminUser)
+        ->getJson(route('specimens-balance.load-more', [
+            'user_id' => 'unassigned',
+            'date' => $targetDate,
+            'page' => 2,
+        ]))
+        ->assertSuccessful()
+        ->assertJsonCount(3, 'specimens')
+        ->assertJsonPath('pagination.total', 18)
+        ->assertJsonPath('pagination.has_more', false);
+
+    Carbon::setTestNow();
+});
+
+test('balance board defers matrix props on initial request when test_defer is set', function () {
+    $this->actingAs($this->viewerUser)
+        ->get(route('specimens-balance.index', ['test_defer' => 1]))
+        ->assertSuccessful()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->component('specimens-balance/index')
+            ->missing('calendarDays')
+            ->missing('unassignedRow')
+            ->missing('pathologistRows')
+            ->missing('summary')
+            ->has('pathologists')
+            ->has('filterOptions')
+        );
+});
