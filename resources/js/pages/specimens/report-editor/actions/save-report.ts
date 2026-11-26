@@ -1,6 +1,7 @@
 import { postJson } from './client';
 
 export interface ReportEditorSavePayload {
+    clinical_notes?: string | null;
     report_date?: string | null;
     received_at?: string | null;
     auto_received_at?: boolean;

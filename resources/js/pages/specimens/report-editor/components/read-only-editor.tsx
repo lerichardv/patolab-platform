@@ -15,6 +15,7 @@ export function ReadOnlyEditor({ content }: ReadOnlyEditorProps) {
             extensions: [
                 StarterKit.configure({
                     bulletList: false,
+                    underline: false,
                 }),
                 CustomBulletList,
                 TableKit.configure({

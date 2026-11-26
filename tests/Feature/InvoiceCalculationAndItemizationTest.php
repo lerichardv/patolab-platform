@@ -206,5 +206,10 @@ test('invoice PDF view renders itemized rows instead of summing unit prices into
         ->and($html)->toContain('1,750.00')
         ->and($html)->toContain('6,300.00')
         ->and($html)->toContain('2,590.00')
-        ->and($html)->toContain('3,710.00');
+        ->and($html)->toContain('3,710.00')
+        ->and($html)->toContain('Autorización para el tratamiento y divulgación de información médica')
+        ->and($html)->toContain('Tiempos estimados de entrega de material solicitado (en caso de ser requerido):')
+        ->and($html)->toContain('4 días hábiles')
+        ->and($html)->toContain('5 días hábiles')
+        ->and($html)->toContain('solo se entregan bloques.');
 });

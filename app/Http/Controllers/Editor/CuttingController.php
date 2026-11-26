@@ -190,7 +190,7 @@ class CuttingController extends Controller
     public function storeCode(Request $request)
     {
         $validated = $request->validate([
-            'code' => 'required|string|max:2|unique:cutting_codes,code',
+            'code' => 'required|string|max:5|unique:cutting_codes,code',
             'color' => 'required|string|regex:/^#[a-fA-F0-9]{6}$/',
         ]);
 

@@ -10,7 +10,14 @@ import { Image } from '@tiptap/extension-image';
 import TextAlign from '@tiptap/extension-text-align';
 import Underline from '@tiptap/extension-underline';
 import { CharacterCount } from '@tiptap/extensions';
-import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
+import { GapCursor } from '@tiptap/pm/gapcursor';
+import {
+    NodeSelection,
+    Plugin,
+    PluginKey,
+    Selection,
+    TextSelection,
+} from '@tiptap/pm/state';
 import { canJoin } from '@tiptap/pm/transform';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { mergeAttributes, ReactNodeViewRenderer } from '@tiptap/react';
@@ -776,6 +783,7 @@ export const ImageGrid = TiptapNode.create<ImageGridOptions>({
     group: 'block',
     content: 'image*',
     defining: true,
+    isolating: true,
 
     addOptions() {
         return {
@@ -866,6 +874,51 @@ export const ImageGrid = TiptapNode.create<ImageGridOptions>({
 });
 
 const dictationCursorPluginKey = new PluginKey('dictationCursor');
+const imageSelectionIndicatorPluginKey = new PluginKey(
+    'imageSelectionIndicator',
+);
+
+export const ImageSelectionIndicator = Extension.create({
+    name: 'imageSelectionIndicator',
+
+    addProseMirrorPlugins() {
+        return [
+            new Plugin({
+                key: imageSelectionIndicatorPluginKey,
+                props: {
+                    decorations(state) {
+                        const { selection } = state;
+
+                        if (selection.empty) {
+                            return DecorationSet.empty;
+                        }
+
+                        const decorations: Decoration[] = [];
+                        const { from, to } = selection;
+
+                        state.doc.nodesBetween(from, to, (node, pos) => {
+                            if (node.type.name === 'image') {
+                                decorations.push(
+                                    Decoration.node(pos, pos + node.nodeSize, {
+                                        class: 'tiptap-image-selected',
+                                    }),
+                                );
+                            } else if (node.type.name === 'imageGrid') {
+                                decorations.push(
+                                    Decoration.node(pos, pos + node.nodeSize, {
+                                        class: 'tiptap-image-grid-selected',
+                                    }),
+                                );
+                            }
+                        });
+
+                        return DecorationSet.create(state.doc, decorations);
+                    },
+                },
+            }),
+        ];
+    },
+});
 
 interface DictationCursorOptions {
     isDictating: boolean;
@@ -1207,6 +1260,129 @@ export const ListAndBlockBackspaceFix = Extension.create({
                 key: new PluginKey('listAndBlockBackspaceFixPlugin'),
                 props: {
                     handleKeyDown(view, event) {
+                        const { state } = view;
+
+                        if (event.key === 'Enter') {
+                            const { selection } = state;
+
+                            // 1. Enter pressed when an imageGrid or image is selected (NodeSelection)
+                            if (selection instanceof NodeSelection) {
+                                const selectedNode = selection.node;
+
+                                if (
+                                    selectedNode.type.name === 'imageGrid' ||
+                                    selectedNode.type.name === 'image'
+                                ) {
+                                    event.preventDefault();
+                                    const afterPos =
+                                        selection.from + selectedNode.nodeSize;
+                                    const doc = state.doc;
+
+                                    if (afterPos < doc.content.size) {
+                                        const nextNode =
+                                            doc.resolve(afterPos).nodeAfter;
+
+                                        if (
+                                            nextNode &&
+                                            nextNode.type.name ===
+                                                'paragraph' &&
+                                            nextNode.content.size === 0
+                                        ) {
+                                            const tr = state.tr.setSelection(
+                                                TextSelection.create(
+                                                    doc,
+                                                    afterPos + 1,
+                                                ),
+                                            );
+                                            tr.scrollIntoView();
+                                            view.dispatch(tr);
+
+                                            return true;
+                                        }
+                                    }
+
+                                    const pType = state.schema.nodes.paragraph;
+
+                                    if (pType) {
+                                        const tr = state.tr.insert(
+                                            afterPos,
+                                            pType.create(),
+                                        );
+                                        tr.setSelection(
+                                            TextSelection.create(
+                                                tr.doc,
+                                                afterPos + 1,
+                                            ),
+                                        );
+                                        tr.scrollIntoView();
+                                        view.dispatch(tr);
+
+                                        return true;
+                                    }
+                                }
+                            }
+
+                            // 2. Enter pressed on a GapCursor after imageGrid or image
+                            if (selection instanceof GapCursor) {
+                                const $pos = selection.$from;
+                                const nodeBefore = $pos.nodeBefore;
+
+                                if (
+                                    nodeBefore &&
+                                    (nodeBefore.type.name === 'imageGrid' ||
+                                        nodeBefore.type.name === 'image')
+                                ) {
+                                    event.preventDefault();
+                                    const afterPos = $pos.pos;
+                                    const doc = state.doc;
+
+                                    if (afterPos < doc.content.size) {
+                                        const nextNode =
+                                            doc.resolve(afterPos).nodeAfter;
+
+                                        if (
+                                            nextNode &&
+                                            nextNode.type.name ===
+                                                'paragraph' &&
+                                            nextNode.content.size === 0
+                                        ) {
+                                            const tr = state.tr.setSelection(
+                                                TextSelection.create(
+                                                    doc,
+                                                    afterPos + 1,
+                                                ),
+                                            );
+                                            tr.scrollIntoView();
+                                            view.dispatch(tr);
+
+                                            return true;
+                                        }
+                                    }
+
+                                    const pType = state.schema.nodes.paragraph;
+
+                                    if (pType) {
+                                        const tr = state.tr.insert(
+                                            afterPos,
+                                            pType.create(),
+                                        );
+                                        tr.setSelection(
+                                            TextSelection.create(
+                                                tr.doc,
+                                                afterPos + 1,
+                                            ),
+                                        );
+                                        tr.scrollIntoView();
+                                        view.dispatch(tr);
+
+                                        return true;
+                                    }
+                                }
+                            }
+
+                            return false;
+                        }
+
                         if (
                             event.key !== 'Backspace' &&
                             event.key !== 'Delete'
@@ -1214,7 +1390,6 @@ export const ListAndBlockBackspaceFix = Extension.create({
                             return false;
                         }
 
-                        const { state } = view;
                         const { selection } = state;
                         const { $from, empty } = selection;
 
@@ -1443,6 +1618,109 @@ export const ListAndBlockBackspaceFix = Extension.create({
 
                         return false;
                     },
+                    handleClick(view, pos, event) {
+                        if (!view.editable) {
+                            return false;
+                        }
+
+                        const target = event.target as HTMLElement;
+
+                        if (
+                            target.closest(
+                                'button, input, select, textarea, [role="dialog"], [data-type="dialog"], .cursor-ew-resize',
+                            )
+                        ) {
+                            return false;
+                        }
+
+                        const { doc } = view.state;
+                        const $pos = doc.resolve(pos);
+                        const nodeBefore = $pos.nodeBefore;
+                        const nodeAfter = $pos.nodeAfter;
+
+                        let targetPos = -1;
+                        let targetNode: any = null;
+
+                        if (
+                            nodeBefore &&
+                            (nodeBefore.type.name === 'imageGrid' ||
+                                nodeBefore.type.name === 'image')
+                        ) {
+                            targetPos = $pos.pos - nodeBefore.nodeSize;
+                            targetNode = nodeBefore;
+                        } else if (
+                            nodeAfter &&
+                            (nodeAfter.type.name === 'imageGrid' ||
+                                nodeAfter.type.name === 'image')
+                        ) {
+                            targetPos = $pos.pos;
+                            targetNode = nodeAfter;
+                        }
+
+                        if (targetNode && targetPos >= 0) {
+                            const domNode = view.nodeDOM(
+                                targetPos,
+                            ) as HTMLElement;
+
+                            if (domNode) {
+                                const rect = domNode.getBoundingClientRect();
+
+                                if (event.clientX > rect.right - 10) {
+                                    const afterPos =
+                                        targetPos + targetNode.nodeSize;
+
+                                    if (afterPos < doc.content.size) {
+                                        const nextNode =
+                                            doc.resolve(afterPos).nodeAfter;
+
+                                        if (nextNode && nextNode.isTextblock) {
+                                            const tr =
+                                                view.state.tr.setSelection(
+                                                    TextSelection.create(
+                                                        doc,
+                                                        afterPos + 1,
+                                                    ),
+                                                );
+                                            view.dispatch(tr);
+                                            view.focus();
+
+                                            return true;
+                                        }
+                                    }
+
+                                    const $afterPos = doc.resolve(
+                                        Math.min(afterPos, doc.content.size),
+                                    );
+
+                                    try {
+                                        const tr = view.state.tr.setSelection(
+                                            new GapCursor($afterPos),
+                                        );
+                                        view.dispatch(tr);
+                                        view.focus();
+
+                                        return true;
+                                    } catch {
+                                        const sel = Selection.near(
+                                            $afterPos,
+                                            1,
+                                        );
+
+                                        if (sel) {
+                                            const tr =
+                                                view.state.tr.setSelection(sel);
+                                            view.dispatch(tr);
+                                            view.focus();
+
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        return false;
+                    },
                 },
             }),
         ];
@@ -1465,6 +1743,7 @@ export const sharedExtensions = [
     DictationCursor.configure({ isDictating: false }),
     Highlight.configure({ multicolor: true }),
     ImageGrid,
+    ImageSelectionIndicator,
     PasteCleaner,
     ListAndBlockBackspaceFix,
     CharacterCount.configure({

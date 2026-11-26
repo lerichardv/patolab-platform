@@ -1,5 +1,5 @@
 import { Printer } from 'lucide-react';
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import StickerProgressSheet from './sticker-progress-sheet';
 import type {
@@ -7,6 +7,8 @@ import type {
     StickerPreviewItem,
     CassettePreviewItem,
 } from './types';
+
+const EMPTY_ARRAY: never[] = [];
 
 interface QuickStickerButtonProps {
     type?: StickerType;
@@ -29,8 +31,8 @@ export default function QuickStickerButton({
     specimenIds,
     cuttingId,
     cuttingIds,
-    previewSpecimens,
-    previewCuttings,
+    previewSpecimens = EMPTY_ARRAY,
+    previewCuttings = EMPTY_ARRAY,
     variant = 'outline',
     size = 'sm',
     title = 'Imprimir Sticker',
@@ -39,8 +41,14 @@ export default function QuickStickerButton({
 }: QuickStickerButtonProps) {
     const [open, setOpen] = useState(false);
 
-    const resolvedSpecimenIds = specimenId ? [specimenId] : specimenIds;
-    const resolvedCuttingIds = cuttingId ? [cuttingId] : cuttingIds;
+    const resolvedSpecimenIds = useMemo(
+        () => (specimenId ? [specimenId] : (specimenIds ?? EMPTY_ARRAY)),
+        [specimenId, specimenIds],
+    );
+    const resolvedCuttingIds = useMemo(
+        () => (cuttingId ? [cuttingId] : (cuttingIds ?? EMPTY_ARRAY)),
+        [cuttingId, cuttingIds],
+    );
 
     return (
         <>
@@ -60,7 +68,9 @@ export default function QuickStickerButton({
                 open={open}
                 onOpenChange={setOpen}
                 initialType={type}
+                specimenId={specimenId}
                 specimenIds={resolvedSpecimenIds}
+                cuttingId={cuttingId}
                 cuttingIds={resolvedCuttingIds}
                 previewSpecimens={previewSpecimens}
                 previewCuttings={previewCuttings}

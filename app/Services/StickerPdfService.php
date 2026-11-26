@@ -129,7 +129,7 @@ class StickerPdfService
     /**
      * Generate Specimen Sticker PDF (0.9375in x 0.9375in).
      *
-     * @param  Collection<int, Specimen>|array<int, Specimen|array<string, mixed>>  $specimens
+     * @param  Collection<int, Specimen|Cutting>|array<int, Specimen|Cutting|array<string, mixed>>  $specimens
      */
     public function generateSpecimenStickers(
         Collection|array $specimens,
@@ -145,7 +145,14 @@ class StickerPdfService
         $defaultLabName = $laboratoryName ?: (rescue(fn () => Laboratory::query()->default()->value('name'), null, false) ?: 'Laboratorio Patolab');
 
         foreach ($items as $item) {
-            if ($item instanceof Specimen) {
+            if ($item instanceof Cutting) {
+                $code = $item->specimen?->sequence_code ?? 'MUESTRA';
+                $customerName = $item->specimen?->customerRelation?->name ?? 'Paciente';
+                $itemCutting = $item->code?->code ?? $cuttingCode;
+                $itemLabName = $defaultLabName;
+                $itemBiopsyNumber = $biopsyNumber ?? '';
+                $itemMarkerName = $markerName ?? '';
+            } elseif ($item instanceof Specimen) {
                 $code = $item->sequence_code ?? 'MUESTRA';
                 $customerName = $item->customerRelation?->name ?? 'Paciente';
                 $itemCutting = $cuttingCode;

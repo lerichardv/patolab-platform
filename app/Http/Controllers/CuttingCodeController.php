@@ -73,7 +73,7 @@ class CuttingCodeController extends Controller
         }
 
         $validated = $request->validate([
-            'code' => 'required|string|max:2|unique:cutting_codes,code',
+            'code' => 'required|string|max:5|unique:cutting_codes,code',
             'color' => 'required|string|regex:/^#[a-fA-F0-9]{6}$/',
         ], [
             'code.unique' => 'Este código de casete ya está registrado.',
@@ -96,7 +96,7 @@ class CuttingCodeController extends Controller
             'code' => [
                 'required',
                 'string',
-                'max:2',
+                'max:5',
                 Rule::unique('cutting_codes', 'code')->ignore($cuttingCode->id),
             ],
             'color' => 'required|string|regex:/^#[a-fA-F0-9]{6}$/',

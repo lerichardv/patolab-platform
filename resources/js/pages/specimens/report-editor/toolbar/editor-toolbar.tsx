@@ -69,6 +69,8 @@ interface SavedSelectionInfo {
     isInline: boolean;
     isEntireBlock: boolean;
     blockType: string;
+    imageCount?: number;
+    hasImages?: boolean;
 }
 
 function escapeHtml(text: string): string {
@@ -76,6 +78,123 @@ function escapeHtml(text: string): string {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+function createParagraphContent(text: string, schema: any) {
+    if (!text) {
+        return [];
+    }
+
+    const lines = text.split('\n');
+    const nodes: any[] = [];
+
+    lines.forEach((line, idx) => {
+        if (line) {
+            nodes.push(schema.text(line));
+        }
+
+        if (idx < lines.length - 1 && schema.nodes.hardBreak) {
+            nodes.push(schema.nodes.hardBreak.create());
+        }
+    });
+
+    return nodes;
+}
+
+function findExactTextRange(
+    doc: any,
+    targetText: string,
+): { from: number; to: number } | null {
+    if (!targetText) {
+        return null;
+    }
+
+    // 1. Check for single text node match first
+    let exactMatch: { from: number; to: number } | null = null;
+    doc.descendants((node: any, pos: number) => {
+        if (exactMatch) {
+            return false;
+        }
+
+        if (node.isText && node.text) {
+            const idx = node.text.indexOf(targetText);
+
+            if (idx !== -1) {
+                exactMatch = {
+                    from: pos + idx,
+                    to: pos + idx + targetText.length,
+                };
+
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    if (exactMatch) {
+        return exactMatch;
+    }
+
+    // 2. Multi-node match: walk doc text with exact coordinate mapping
+    const fullText = doc.textBetween(0, doc.content.size, '\n');
+    const matchIdx = fullText.indexOf(targetText);
+
+    if (matchIdx === -1) {
+        return null;
+    }
+
+    let charCount = 0;
+    let matchFrom: number | null = null;
+    let matchTo: number | null = null;
+    const targetEnd = matchIdx + targetText.length;
+
+    doc.descendants((node: any, pos: number) => {
+        if (matchTo !== null) {
+            return false;
+        }
+
+        if (node.isText && node.text) {
+            const nodeStartChar = charCount;
+            const nodeEndChar = charCount + node.text.length;
+
+            if (
+                matchFrom === null &&
+                matchIdx >= nodeStartChar &&
+                matchIdx < nodeEndChar
+            ) {
+                matchFrom = pos + (matchIdx - nodeStartChar);
+            }
+
+            if (
+                matchFrom !== null &&
+                targetEnd > nodeStartChar &&
+                targetEnd <= nodeEndChar
+            ) {
+                matchTo = pos + (targetEnd - nodeStartChar);
+
+                return false;
+            }
+
+            charCount += node.text.length;
+        } else if (node.isBlock && charCount > 0) {
+            charCount += 1; // newline separator in textBetween
+
+            if (matchFrom !== null && targetEnd === charCount) {
+                matchTo = pos;
+
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    if (matchFrom !== null && matchTo !== null) {
+        return { from: matchFrom, to: matchTo };
+    }
+
+    return null;
 }
 
 export interface EditorToolbarProps {
@@ -163,6 +282,7 @@ export function EditorToolbar({
     }, [isDictating, onDictationChange]);
 
     const [selectedText, setSelectedText] = useState('');
+    const [selectedImageCount, setSelectedImageCount] = useState(0);
     const hasReplacedRef = useRef(false);
     const savedSelectionRef = useRef<SavedSelectionInfo | null>(null);
     const targetEditorRef = useRef<Editor | null>(null);
@@ -294,6 +414,24 @@ export function EditorToolbar({
             isInline && from === $from.start() && to === $from.end();
         const blockType = $from.parent.type.name;
 
+        let imageCount = 0;
+        let hasImages = false;
+
+        editor.state.doc.nodesBetween(from, to, (node) => {
+            if (node.type.name === 'image') {
+                imageCount++;
+                hasImages = true;
+            } else if (node.type.name === 'imageGrid') {
+                hasImages = true;
+
+                if (node.childCount > 0) {
+                    imageCount += node.childCount;
+                } else {
+                    imageCount++;
+                }
+            }
+        });
+
         savedSelectionRef.current = {
             from,
             to,
@@ -301,8 +439,11 @@ export function EditorToolbar({
             isInline,
             isEntireBlock,
             blockType,
+            imageCount,
+            hasImages,
         };
 
+        setSelectedImageCount(imageCount);
         setSelectedText(selected);
         hasReplacedRef.current = false;
         setIsSheetOpen(true);
@@ -368,84 +509,14 @@ export function EditorToolbar({
                     replaceFrom = activeSel.from;
                     replaceTo = activeSel.to;
                 } else {
-                    // Search for textToMatch in doc
-                    let foundPos: { from: number; to: number } | null = null;
+                    const foundRange = findExactTextRange(
+                        targetEditor.state.doc,
+                        textToMatch,
+                    );
 
-                    targetEditor.state.doc.descendants((node, pos) => {
-                        if (foundPos) {
-                            return false;
-                        }
-
-                        if (node.isText && node.text) {
-                            const idx = node.text.indexOf(textToMatch);
-
-                            if (idx !== -1) {
-                                foundPos = {
-                                    from: pos + idx,
-                                    to: pos + idx + textToMatch.length,
-                                };
-
-                                return false;
-                            }
-                        }
-
-                        return true;
-                    });
-
-                    if (!foundPos) {
-                        const fullDocText = targetEditor.state.doc.textBetween(
-                            0,
-                            targetEditor.state.doc.content.size,
-                            '\n',
-                        );
-                        const matchIdx = fullDocText.indexOf(textToMatch);
-
-                        if (matchIdx !== -1) {
-                            let textOffset = 0;
-
-                            targetEditor.state.doc.descendants((node, pos) => {
-                                if (foundPos) {
-                                    return false;
-                                }
-
-                                if (node.isText && node.text) {
-                                    const nodeStart = textOffset;
-                                    const nodeEnd =
-                                        textOffset + node.text.length;
-
-                                    if (
-                                        matchIdx >= nodeStart &&
-                                        matchIdx < nodeEnd
-                                    ) {
-                                        const offsetInNode =
-                                            matchIdx - nodeStart;
-
-                                        foundPos = {
-                                            from: pos + offsetInNode,
-                                            to:
-                                                pos +
-                                                offsetInNode +
-                                                textToMatch.length,
-                                        };
-
-                                        return false;
-                                    }
-
-                                    textOffset += node.text.length;
-                                } else if (node.isBlock && textOffset > 0) {
-                                    textOffset += 1;
-                                }
-
-                                return true;
-                            });
-                        }
-                    }
-
-                    if (foundPos) {
-                        replaceFrom = (foundPos as { from: number; to: number })
-                            .from;
-                        replaceTo = (foundPos as { from: number; to: number })
-                            .to;
+                    if (foundRange) {
+                        replaceFrom = foundRange.from;
+                        replaceTo = foundRange.to;
                     }
                 }
             }
@@ -455,6 +526,120 @@ export function EditorToolbar({
         const boundedFrom = Math.min(Math.max(0, replaceFrom), docSize);
         const boundedTo = Math.min(Math.max(boundedFrom, replaceTo), docSize);
 
+        // Check for any image or imageGrid nodes in [boundedFrom, boundedTo]
+        const nonTextNodes: Array<{ pos: number; node: any }> = [];
+        targetEditor.state.doc.nodesBetween(
+            boundedFrom,
+            boundedTo,
+            (node, pos) => {
+                if (
+                    node.type.name === 'image' ||
+                    node.type.name === 'imageGrid'
+                ) {
+                    nonTextNodes.push({ pos, node });
+                }
+            },
+        );
+
+        if (nonTextNodes.length > 0) {
+            // SURGICAL IMAGE-PRESERVING REPLACEMENT
+            // Collect all textblocks within [boundedFrom, boundedTo]
+            const textblocks: Array<{
+                pos: number;
+                start: number;
+                end: number;
+                node: any;
+                text: string;
+            }> = [];
+
+            targetEditor.state.doc.nodesBetween(
+                boundedFrom,
+                boundedTo,
+                (node, pos) => {
+                    if (node.isTextblock) {
+                        textblocks.push({
+                            pos,
+                            start: pos + 1,
+                            end: pos + node.nodeSize - 1,
+                            node,
+                            text: node.textContent,
+                        });
+                    }
+                },
+            );
+
+            if (textblocks.length > 0) {
+                const correctedParas = cleanCorrected
+                    .split(/\n\s*\n/)
+                    .map((p) => p.trim())
+                    .filter(Boolean);
+
+                const schema = targetEditor.state.schema;
+
+                targetEditor.commands.command(({ tr, dispatch }) => {
+                    if (correctedParas.length === textblocks.length) {
+                        for (let i = textblocks.length - 1; i >= 0; i--) {
+                            const tb = textblocks[i];
+                            const paraContent = createParagraphContent(
+                                correctedParas[i],
+                                schema,
+                            );
+                            tr.replaceWith(tb.start, tb.end, paraContent);
+                        }
+                    } else if (correctedParas.length < textblocks.length) {
+                        for (let i = textblocks.length - 1; i >= 0; i--) {
+                            const tb = textblocks[i];
+                            const paraContent =
+                                i < correctedParas.length
+                                    ? createParagraphContent(
+                                          correctedParas[i],
+                                          schema,
+                                      )
+                                    : [];
+                            tr.replaceWith(tb.start, tb.end, paraContent);
+                        }
+                    } else {
+                        for (let i = textblocks.length - 1; i >= 0; i--) {
+                            const tb = textblocks[i];
+
+                            if (i === textblocks.length - 1) {
+                                const remainingText = correctedParas
+                                    .slice(i)
+                                    .join('\n\n');
+                                const paraContent = createParagraphContent(
+                                    remainingText,
+                                    schema,
+                                );
+                                tr.replaceWith(tb.start, tb.end, paraContent);
+                            } else {
+                                const paraContent = createParagraphContent(
+                                    correctedParas[i],
+                                    schema,
+                                );
+                                tr.replaceWith(tb.start, tb.end, paraContent);
+                            }
+                        }
+                    }
+
+                    if (dispatch) {
+                        dispatch(tr);
+                    }
+
+                    return true;
+                });
+
+                savedSelectionRef.current = null;
+                setSelectedImageCount(0);
+                toast.success(
+                    'Texto reemplazado preservando todas las imágenes.',
+                );
+                setIsSheetOpen(false);
+
+                return;
+            }
+        }
+
+        // STANDARD SAFE TEXT REPLACEMENT (no images in range)
         const $from = targetEditor.state.doc.resolve(boundedFrom);
         const $to = targetEditor.state.doc.resolve(boundedTo);
         const isInlineSelection =
@@ -465,9 +650,6 @@ export function EditorToolbar({
         let chain = targetEditor.chain().focus();
 
         if (isInlineSelection && !hasMultipleParagraphs) {
-            // INLINE REPLACEMENT:
-            // Never wrap in <p>. Replace single newlines with <br /> if any.
-            // TipTap replaces within the existing block without splitting.
             if (boundedFrom < boundedTo) {
                 chain = chain.setTextSelection({
                     from: boundedFrom,
@@ -482,13 +664,16 @@ export function EditorToolbar({
 
             chain.insertContent(safeInline).run();
         } else {
-            // MULTI-PARAGRAPH OR MULTI-BLOCK REPLACEMENT:
             let finalFrom = boundedFrom;
             let finalTo = boundedTo;
 
-            // If the user had selected the whole block, expand to block boundaries
-            // so ProseMirror replaces the entire block node instead of leaving empty <p></p>
-            if (saved?.isEntireBlock && $from.depth > 0) {
+            // Only expand to block boundaries if selection exactly matched the block
+            // AND the block has depth > 0 and no adjacent non-text nodes
+            if (
+                saved?.isEntireBlock &&
+                $from.depth > 0 &&
+                $from.sameParent($to)
+            ) {
                 finalFrom = $from.before();
                 finalTo = $to.after();
             }
@@ -518,6 +703,7 @@ export function EditorToolbar({
         }
 
         savedSelectionRef.current = null;
+        setSelectedImageCount(0);
         toast.success('El texto fue reemplazado con éxito.');
         setIsSheetOpen(false);
     };
@@ -531,6 +717,7 @@ export function EditorToolbar({
             }
 
             savedSelectionRef.current = null;
+            setSelectedImageCount(0);
         }
     };
 
@@ -1367,6 +1554,7 @@ export function EditorToolbar({
                 open={isSheetOpen}
                 onOpenChange={handleOpenChange}
                 selectedText={selectedText}
+                imageCount={selectedImageCount}
                 onReplace={handleReplace}
             />
 

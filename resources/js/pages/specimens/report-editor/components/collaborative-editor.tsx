@@ -155,12 +155,13 @@ function CollaborativeEditorInner({
         return isEditorEmpty ? '' : rawHtml;
     };
 
-    const editor = useEditor({
-        extensions: [
+    const extensions = React.useMemo(
+        () => [
             StarterKit.configure({
                 undoRedo: false,
                 bulletList: false,
                 trailingNode: false,
+                underline: false,
             }),
             CustomBulletList,
             TableKit.configure({
@@ -204,7 +205,12 @@ function CollaborativeEditorInner({
                 },
             }),
         ],
-        editable: true,
+        [doc, provider, userName, cursorColor, specimenSequenceCode],
+    );
+
+    const editor = useEditor({
+        extensions,
+        editable: isSynced,
         editorProps: {
             handleKeyDown: (view, event) => {
                 return handleListAndBlockKeyDown(view, event);
@@ -252,6 +258,10 @@ function CollaborativeEditorInner({
             return;
         }
 
+        if (!editor.isDestroyed) {
+            editor.setEditable(isSynced);
+        }
+
         const updateCharCount = () => {
             setCharacterCount(editor.storage.characterCount?.characters() ?? 0);
         };
@@ -263,7 +273,7 @@ function CollaborativeEditorInner({
             editor.off('update', updateCharCount);
             editor.off('transaction', updateCharCount);
         };
-    }, [editor]);
+    }, [editor, isSynced]);
 
     useEffect(() => {
         if (editor) {
@@ -508,7 +518,7 @@ function CollaborativeEditorInner({
             <div
                 id={`editor-container-${field}`}
                 onMouseDown={() => {
-                    if (editor) {
+                    if (editor && isSynced) {
                         onFocusRef.current?.(editor);
                     }
                 }}
@@ -517,14 +527,12 @@ function CollaborativeEditorInner({
                     isFocused ? focusColorClass : 'border-border',
                 )}
             >
-                {!isSynced && (
-                    <div className="absolute inset-0 z-50 flex animate-in flex-col items-center justify-center rounded-lg bg-background/85 backdrop-blur-xs duration-200 select-none fade-in">
-                        <div className="flex items-center gap-2">
-                            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                            <span className="animate-pulse text-xs font-semibold text-muted-foreground">
-                                Obteniendo datos...
-                            </span>
-                        </div>
+                {!isSynced && !hasSeededRef.current && initialContent && (
+                    <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden p-4 text-sm leading-relaxed">
+                        <div
+                            className="tiptap select-text"
+                            dangerouslySetInnerHTML={{ __html: initialContent }}
+                        />
                     </div>
                 )}
                 <EditorContent
@@ -546,9 +554,16 @@ function CollaborativeEditorInner({
                     {characterCount.toLocaleString()} / 65,535 caracteres
                     {characterCount >= 65535 && ' (Límite alcanzado)'}
                 </span>
-                <span className="flex items-center gap-1 rounded border border-emerald-500/10 bg-emerald-500/5 px-2 py-0.5 text-[9px] font-bold tracking-wider text-emerald-600 uppercase">
-                    <Check className="h-3.5 w-3.5" /> Editable colaborativo
-                </span>
+                {isSynced ? (
+                    <span className="flex items-center gap-1 rounded border border-emerald-500/10 bg-emerald-500/5 px-2 py-0.5 text-[9px] font-bold tracking-wider text-emerald-600 uppercase">
+                        <Check className="h-3.5 w-3.5" /> Editable colaborativo
+                    </span>
+                ) : (
+                    <span className="flex items-center gap-1.5 rounded border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold tracking-wider text-amber-600 uppercase">
+                        <Loader2 className="h-3 w-3 animate-spin text-amber-600" />{' '}
+                        Sincronizando...
+                    </span>
+                )}
             </div>
 
             {individualCroppingImage && (
@@ -580,11 +595,39 @@ export function CollaborativeEditor(props: CollaborativeEditorProps) {
         !props.provider
     ) {
         return (
-            <div className="overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs">
-                <div className="h-10 border-b border-border bg-muted/40" />
-                <div className="flex min-h-[160px] items-center justify-center p-4">
-                    <span className="animate-pulse text-xs text-muted-foreground">
-                        Cargando editor colaborativo...
+            <div className="space-y-1">
+                <span className="block text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+                    Editor de texto enriquecido
+                </span>
+                <div className="relative min-h-[160px] rounded-lg border border-border bg-card p-4 text-card-foreground shadow-xs">
+                    {props.initialContent ? (
+                        <div
+                            className="tiptap text-sm leading-relaxed select-text"
+                            dangerouslySetInnerHTML={{
+                                __html: props.initialContent,
+                            }}
+                        />
+                    ) : (
+                        <div className="flex min-h-[128px] items-center justify-center">
+                            <span className="text-xs text-muted-foreground/60">
+                                Sin contenido registrado
+                            </span>
+                        </div>
+                    )}
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                    <span className="text-[10px] font-medium text-muted-foreground">
+                        {props.initialContent
+                            ? props.initialContent
+                                  .replace(/<[^>]*>/g, '')
+                                  .trim()
+                                  .length.toLocaleString()
+                            : 0}{' '}
+                        / 65,535 caracteres
+                    </span>
+                    <span className="flex items-center gap-1.5 rounded border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold tracking-wider text-amber-600 uppercase">
+                        <Loader2 className="h-3 w-3 animate-spin text-amber-600" />{' '}
+                        Conectando...
                     </span>
                 </div>
             </div>

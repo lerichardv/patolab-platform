@@ -11,10 +11,9 @@ import { KanbanScrollButtons } from './kanban-scroll-buttons';
 export interface KanbanBoardProps {
     priorities: Priority[];
     setPriorities: React.Dispatch<React.SetStateAction<Priority[]>>;
-    filteredPriorities: Priority[];
     initialPriorities: Priority[];
     deduplicateSpecimens: (prioritiesList: Priority[]) => Priority[];
-    visibleCounts: Record<number, number>;
+    loadingMoreByPriority: Record<number, boolean>;
     auth: any;
     isSelectionMode: boolean;
     selectedIds: number[];
@@ -32,10 +31,9 @@ export interface KanbanBoardProps {
 export function KanbanBoard({
     priorities,
     setPriorities,
-    filteredPriorities,
     initialPriorities,
     deduplicateSpecimens,
-    visibleCounts,
+    loadingMoreByPriority,
     auth,
     isSelectionMode,
     selectedIds,
@@ -76,6 +74,10 @@ export function KanbanBoard({
             (p) => p.id === destPriorityId,
         );
 
+        if (sourcePriorityIndex === -1 || destPriorityIndex === -1) {
+            return;
+        }
+
         const sourcePriority = priorities[sourcePriorityIndex];
         const destPriority = priorities[destPriorityIndex];
 
@@ -85,60 +87,51 @@ export function KanbanBoard({
                 ? sourceSpecimens
                 : [...destPriority.specimens];
 
-        // Find the index of the moved specimen in the unfiltered source specimens list
-        const unfilteredSourceIndex = sourceSpecimens.findIndex(
+        const sourceIndex = sourceSpecimens.findIndex(
             (s) => s.id === movedSpecimenId,
         );
 
-        if (unfilteredSourceIndex === -1) {
+        if (sourceIndex === -1) {
             return;
         }
 
-        const [movedSpecimen] = sourceSpecimens.splice(
-            unfilteredSourceIndex,
-            1,
-        );
+        const [movedSpecimen] = sourceSpecimens.splice(sourceIndex, 1);
         movedSpecimen.priority_id = destPriorityId;
 
-        // Calculate the filtered list of specimens in destination priority to find the target position
-        const destFilteredPriority = filteredPriorities.find(
-            (p) => p.id === destPriorityId,
-        );
-        const destFilteredSpecimens = destFilteredPriority
-            ? destFilteredPriority.specimens
-            : destPriority.specimens;
-
-        const destFilteredSpecimensWithoutMoved =
-            sourcePriorityId === destPriorityId
-                ? destFilteredSpecimens.filter((s) => s.id !== movedSpecimenId)
-                : destFilteredSpecimens;
-
-        const targetSpecimen =
-            destFilteredSpecimensWithoutMoved[destination.index];
-        let unfilteredDestIndex = -1;
-
-        if (targetSpecimen) {
-            unfilteredDestIndex = destSpecimens.findIndex(
-                (s) => s.id === targetSpecimen.id,
-            );
-        }
-
-        if (unfilteredDestIndex !== -1) {
-            destSpecimens.splice(unfilteredDestIndex, 0, movedSpecimen);
-        } else {
-            destSpecimens.push(movedSpecimen);
-        }
+        const targetIndex = Math.min(destination.index, destSpecimens.length);
+        destSpecimens.splice(targetIndex, 0, movedSpecimen);
 
         const newPriorities = [...priorities];
-        newPriorities[sourcePriorityIndex] = {
-            ...sourcePriority,
-            specimens: sourceSpecimens,
-        };
 
-        if (sourcePriorityId !== destPriorityId) {
+        if (sourcePriorityId === destPriorityId) {
+            newPriorities[sourcePriorityIndex] = {
+                ...sourcePriority,
+                specimens: destSpecimens,
+            };
+        } else {
+            newPriorities[sourcePriorityIndex] = {
+                ...sourcePriority,
+                specimens: sourceSpecimens,
+                pagination: sourcePriority.pagination
+                    ? {
+                          ...sourcePriority.pagination,
+                          total: Math.max(
+                              0,
+                              sourcePriority.pagination.total - 1,
+                          ),
+                      }
+                    : undefined,
+            };
+
             newPriorities[destPriorityIndex] = {
                 ...destPriority,
                 specimens: destSpecimens,
+                pagination: destPriority.pagination
+                    ? {
+                          ...destPriority.pagination,
+                          total: destPriority.pagination.total + 1,
+                      }
+                    : undefined,
             };
 
             const specimenIdentifier = movedSpecimen.sequence_code
@@ -153,7 +146,6 @@ export function KanbanBoard({
 
         setPriorities(newPriorities);
 
-        // Prepare the payload for updateOrder
         const itemsToUpdate = destSpecimens.map((specimen, index) => ({
             id: specimen.id,
             priority_id: destPriorityId,
@@ -168,7 +160,7 @@ export function KanbanBoard({
                 preserveState: true,
                 onError: () => {
                     toast.error('Error al actualizar el orden');
-                    setPriorities(deduplicateSpecimens(initialPriorities)); // Revert on error
+                    setPriorities(deduplicateSpecimens(initialPriorities));
                 },
             },
         );
@@ -178,7 +170,7 @@ export function KanbanBoard({
         <div className="group/kanban relative flex-1 overflow-hidden">
             <KanbanScrollButtons
                 containerRef={scrollContainerRef}
-                dependencies={[filteredPriorities]}
+                dependencies={[priorities]}
             />
 
             <div
@@ -187,11 +179,13 @@ export function KanbanBoard({
             >
                 <DragDropContext onDragEnd={onDragEnd}>
                     <div className="flex min-h-[calc(100vh-200px)] gap-4">
-                        {filteredPriorities.map((priority) => (
+                        {priorities.map((priority) => (
                             <KanbanColumn
                                 key={priority.id}
                                 priority={priority}
-                                visibleCounts={visibleCounts}
+                                isLoadingMore={Boolean(
+                                    loadingMoreByPriority[priority.id],
+                                )}
                                 auth={auth}
                                 isSelectionMode={isSelectionMode}
                                 selectedIds={selectedIds}

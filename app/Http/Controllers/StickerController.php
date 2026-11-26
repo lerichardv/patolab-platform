@@ -6,6 +6,7 @@ use App\Models\Cutting;
 use App\Models\Laboratory;
 use App\Models\Specimen;
 use App\Services\StickerPdfService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
@@ -15,6 +16,88 @@ class StickerController extends Controller
     public function __construct(
         protected StickerPdfService $stickerPdfService
     ) {}
+
+    /**
+     * Get standalone sticker metadata (specimen info, cuttings, laboratories).
+     */
+    public function getStickersData(Request $request): JsonResponse
+    {
+        Gate::authorize('specimens.view');
+
+        $validated = $request->validate([
+            'specimen_ids' => ['nullable', 'array'],
+            'specimen_ids.*' => ['integer'],
+            'specimen_id' => ['nullable', 'integer'],
+            'cutting_ids' => ['nullable', 'array'],
+            'cutting_ids.*' => ['integer'],
+            'cutting_id' => ['nullable', 'integer'],
+        ]);
+
+        $specimenIds = $validated['specimen_ids'] ?? [];
+        if (! empty($validated['specimen_id'])) {
+            $specimenIds[] = (int) $validated['specimen_id'];
+        }
+        $specimenIds = array_values(array_unique(array_filter($specimenIds)));
+
+        $cuttingIds = $validated['cutting_ids'] ?? [];
+        if (! empty($validated['cutting_id'])) {
+            $cuttingIds[] = (int) $validated['cutting_id'];
+        }
+        $cuttingIds = array_values(array_unique(array_filter($cuttingIds)));
+
+        if (! empty($cuttingIds) && empty($specimenIds)) {
+            $foundSpecimenIds = Cutting::whereIn('id', $cuttingIds)->pluck('specimen_id')->filter()->unique()->all();
+            $specimenIds = array_values($foundSpecimenIds);
+        }
+
+        $specimens = collect();
+        if (! empty($specimenIds)) {
+            $specimens = Specimen::with(['customerRelation', 'cuttings.code'])
+                ->whereIn('id', $specimenIds)
+                ->get()
+                ->map(function ($specimen) {
+                    return [
+                        'id' => $specimen->id,
+                        'sequence_code' => $specimen->sequence_code,
+                        'customer_name' => $specimen->customerRelation?->name,
+                        'cuttings' => $specimen->cuttings->map(function ($cutting) {
+                            return [
+                                'id' => $cutting->id,
+                                'code' => $cutting->code?->code ?? (string) $cutting->id,
+                                'description' => $cutting->description,
+                            ];
+                        })->values(),
+                    ];
+                });
+        }
+
+        $cuttings = collect();
+        if (! empty($cuttingIds)) {
+            $cuttings = Cutting::with(['code', 'specimen.customerRelation'])
+                ->whereIn('id', $cuttingIds)
+                ->get()
+                ->map(function ($cutting) {
+                    return [
+                        'id' => $cutting->id,
+                        'cutting_code' => $cutting->code?->code ?? (string) $cutting->id,
+                        'specimen_code' => $cutting->specimen?->sequence_code ?? 'MUESTRA',
+                        'customer_name' => $cutting->specimen?->customerRelation?->name,
+                        'description' => $cutting->description,
+                    ];
+                });
+        }
+
+        $laboratories = Laboratory::where('is_active', true)
+            ->orderBy('is_default', 'desc')
+            ->orderBy('name')
+            ->get(['id', 'name', 'is_default', 'is_active']);
+
+        return response()->json([
+            'specimens' => $specimens,
+            'cuttings' => $cuttings,
+            'laboratories' => $laboratories,
+        ]);
+    }
 
     /**
      * Generate PDF for Specimen Sticker (Muestra / Frasco / Corte).
@@ -27,7 +110,10 @@ class StickerController extends Controller
             'specimen_ids' => ['nullable', 'array'],
             'specimen_ids.*' => ['integer'],
             'cutting_id' => ['nullable', 'integer'],
-            'cutting_code' => ['nullable', 'string'],
+            'cutting_ids' => ['nullable', 'array'],
+            'cutting_ids.*' => ['integer'],
+            'cutting_code' => ['nullable', 'string', 'max:10'],
+            'all_cuttings' => ['nullable', 'boolean'],
             'laboratory_id' => ['nullable', 'integer'],
             'laboratory_name' => ['nullable', 'string', 'max:255'],
             'biopsy_number' => ['nullable', 'string', 'max:100'],
@@ -36,7 +122,7 @@ class StickerController extends Controller
             'preview_data' => ['nullable', 'array'],
             'preview_data.*.sequence_code' => ['required_with:preview_data', 'string'],
             'preview_data.*.customer_name' => ['nullable', 'string'],
-            'preview_data.*.cutting_code' => ['nullable', 'string'],
+            'preview_data.*.cutting_code' => ['nullable', 'string', 'max:10'],
             'preview_data.*.laboratory_name' => ['nullable', 'string'],
             'preview_data.*.biopsy_number' => ['nullable', 'string'],
             'preview_data.*.marker_name' => ['nullable', 'string'],
@@ -56,13 +142,49 @@ class StickerController extends Controller
 
         $biopsyNumber = $validated['biopsy_number'] ?? null;
         $markerName = $validated['marker_name'] ?? null;
-        $isSticker2 = ! empty($cuttingCode) || ($validated['type'] ?? '') === 'corte';
+        $hasPreviewCutting = ! empty($validated['preview_data'])
+            && collect($validated['preview_data'])->contains(fn ($item) => ! empty($item['cutting_code']));
+
+        $isSticker2 = ! empty($cuttingCode)
+            || ! empty($validated['cutting_ids'])
+            || ! empty($validated['all_cuttings'])
+            || $hasPreviewCutting
+            || ($validated['type'] ?? '') === 'corte';
 
         if (! empty($validated['preview_data'])) {
             $pdfContent = $this->stickerPdfService->generateSpecimenStickers(
                 $validated['preview_data'],
                 $cuttingCode,
                 $isSticker2,
+                $laboratoryName,
+                $biopsyNumber,
+                $markerName
+            );
+        } elseif (! empty($validated['cutting_ids'])) {
+            $cuttings = Cutting::with(['code', 'specimen.customerRelation'])
+                ->whereIn('id', $validated['cutting_ids'])
+                ->get();
+
+            if ($cuttings->isEmpty()) {
+                abort(404, 'No se encontraron los cortes solicitados.');
+            }
+
+            $itemsToPrint = collect();
+            foreach ($cuttings as $cutting) {
+                $itemsToPrint->push([
+                    'sequence_code' => $cutting->specimen?->sequence_code ?? 'MUESTRA',
+                    'customer_name' => $cutting->specimen?->customerRelation?->name ?? 'Paciente',
+                    'cutting_code' => $cutting->code?->code ?? '',
+                    'laboratory_name' => $laboratoryName,
+                    'biopsy_number' => $biopsyNumber,
+                    'marker_name' => $markerName,
+                ]);
+            }
+
+            $pdfContent = $this->stickerPdfService->generateSpecimenStickers(
+                $itemsToPrint,
+                null,
+                true,
                 $laboratoryName,
                 $biopsyNumber,
                 $markerName
@@ -81,14 +203,50 @@ class StickerController extends Controller
                 abort(404, 'No se encontraron las muestras solicitadas.');
             }
 
-            $pdfContent = $this->stickerPdfService->generateSpecimenStickers(
-                $specimens,
-                $cuttingCode,
-                $isSticker2,
-                $laboratoryName,
-                $biopsyNumber,
-                $markerName
-            );
+            if (! empty($validated['all_cuttings'])) {
+                $itemsToPrint = collect();
+                foreach ($specimens as $specimen) {
+                    if ($specimen->cuttings->isNotEmpty()) {
+                        foreach ($specimen->cuttings as $cutting) {
+                            $itemsToPrint->push([
+                                'sequence_code' => $specimen->sequence_code,
+                                'customer_name' => $specimen->customerRelation?->name,
+                                'cutting_code' => $cutting->code?->code ?? '',
+                                'laboratory_name' => $laboratoryName,
+                                'biopsy_number' => $biopsyNumber,
+                                'marker_name' => $markerName,
+                            ]);
+                        }
+                    } else {
+                        $itemsToPrint->push([
+                            'sequence_code' => $specimen->sequence_code,
+                            'customer_name' => $specimen->customerRelation?->name,
+                            'cutting_code' => null,
+                            'laboratory_name' => $laboratoryName,
+                            'biopsy_number' => $biopsyNumber,
+                            'marker_name' => $markerName,
+                        ]);
+                    }
+                }
+
+                $pdfContent = $this->stickerPdfService->generateSpecimenStickers(
+                    $itemsToPrint,
+                    null,
+                    true,
+                    $laboratoryName,
+                    $biopsyNumber,
+                    $markerName
+                );
+            } else {
+                $pdfContent = $this->stickerPdfService->generateSpecimenStickers(
+                    $specimens,
+                    $cuttingCode,
+                    $isSticker2,
+                    $laboratoryName,
+                    $biopsyNumber,
+                    $markerName
+                );
+            }
         }
 
         return response($pdfContent, 200, [
@@ -113,7 +271,7 @@ class StickerController extends Controller
             'laboratory_id' => ['nullable', 'integer'],
             'laboratory_name' => ['nullable', 'string', 'max:255'],
             'preview_data' => ['nullable', 'array'],
-            'preview_data.*.cutting_code' => ['required_with:preview_data', 'string'],
+            'preview_data.*.cutting_code' => ['required_with:preview_data', 'string', 'max:10'],
             'preview_data.*.specimen_code' => ['required_with:preview_data', 'string'],
             'preview_data.*.customer_name' => ['nullable', 'string'],
             'preview_data.*.laboratory_name' => ['nullable', 'string'],

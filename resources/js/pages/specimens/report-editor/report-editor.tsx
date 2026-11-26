@@ -1,7 +1,10 @@
 import { PDFViewer } from '@embedpdf/react-pdf-viewer';
 import type { DropResult } from '@hello-pangea/dnd';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { HocuspocusProvider } from '@hocuspocus/provider';
+import {
+    HocuspocusProvider,
+    HocuspocusProviderWebsocket,
+} from '@hocuspocus/provider';
 import { Head, router, usePage } from '@inertiajs/react';
 
 import type { Editor } from '@tiptap/react';
@@ -10,7 +13,6 @@ import {
     Plus,
     Calendar,
     Check,
-    FileText,
     ArrowLeft,
     ArrowDown,
     Unlock,
@@ -298,21 +300,13 @@ export default function ReportWorkspace({
         };
     }
 
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading] = useState(false);
     const [isAssignSheetOpen, setIsAssignSheetOpen] = useState(false);
     const {
         isManageCuttingsOpen,
         setIsManageCuttingsOpen,
         handleInsertConcatenatedString,
     } = useManageCuttings({ editorRefs });
-
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            setIsLoading(false);
-        }, 300);
-
-        return () => clearTimeout(timer);
-    }, []);
 
     const [activeEditor, _setActiveEditor] = useState<Editor | null>(null);
     const activeEditorRef = useRef<Editor | null>(null);
@@ -882,6 +876,15 @@ export default function ReportWorkspace({
     );
     const [headingsTogglesProvider, setHeadingsTogglesProvider] =
         useState<HocuspocusProvider | null>(null);
+    const [statusDoc, setStatusDoc] = useState<Y.Doc | null>(null);
+    const [statusProvider, setStatusProvider] =
+        useState<HocuspocusProvider | null>(null);
+    const specimenStatusRef = useRef(specimen.status);
+    specimenStatusRef.current = specimen.status;
+
+    useEffect(() => {
+        specimenStatusRef.current = specimen.status;
+    }, [specimen.status]);
     const [globalSaveState, setGlobalSaveState] = useState<
         'idle' | 'saving' | 'saved' | 'error'
     >('idle');
@@ -1236,14 +1239,28 @@ export default function ReportWorkspace({
             return;
         }
 
+        const wsProvider = new HocuspocusProviderWebsocket({
+            url: WS_COLLABORATION_SERVER_URL,
+            autoConnect: true,
+        });
+
+        const createProvider = (name: string, document: Y.Doc) => {
+            const provider = new HocuspocusProvider({
+                websocketProvider: wsProvider,
+                name,
+                document,
+                token: 'secure-token-or-session-id',
+            });
+            provider.attach();
+            return provider;
+        };
+
         // 1. Date room
         const dDoc = new Y.Doc();
-        const dProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-report_date`,
-            document: dDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const dProvider = createProvider(
+            `report-${report.id}-report_date`,
+            dDoc,
+        );
 
         setDateDoc(dDoc);
         setDateProvider(dProvider);
@@ -1265,12 +1282,10 @@ export default function ReportWorkspace({
 
         // 1.2. Sample Collection Date room
         const scDoc = new Y.Doc();
-        const scProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-sample_collection_date`,
-            document: scDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const scProvider = createProvider(
+            `report-${report.id}-sample_collection_date`,
+            scDoc,
+        );
 
         setSampleCollectionDateDoc(scDoc);
         setSampleCollectionDateProvider(scProvider);
@@ -1292,12 +1307,10 @@ export default function ReportWorkspace({
 
         // 1.3. Finalization Date room
         const fDoc = new Y.Doc();
-        const fProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-finalization_date`,
-            document: fDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const fProvider = createProvider(
+            `report-${report.id}-finalization_date`,
+            fDoc,
+        );
 
         setFinalizationDateDoc(fDoc);
         setFinalizationDateProvider(fProvider);
@@ -1319,12 +1332,10 @@ export default function ReportWorkspace({
 
         // 2. Macroscopy room
         const macDoc = new Y.Doc();
-        const macProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-macroscopy`,
-            document: macDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const macProvider = createProvider(
+            `report-${report.id}-macroscopy`,
+            macDoc,
+        );
         macProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#8b5cf6',
@@ -1335,12 +1346,10 @@ export default function ReportWorkspace({
 
         // 3. Microscopy room
         const micDoc = new Y.Doc();
-        const micProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-microscopy`,
-            document: micDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const micProvider = createProvider(
+            `report-${report.id}-microscopy`,
+            micDoc,
+        );
         micProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#d946ef',
@@ -1351,12 +1360,10 @@ export default function ReportWorkspace({
 
         // 4. Diagnosis room
         const diagDoc = new Y.Doc();
-        const diagProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-diagnosis`,
-            document: diagDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const diagProvider = createProvider(
+            `report-${report.id}-diagnosis`,
+            diagDoc,
+        );
         diagProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#3b82f6',
@@ -1367,12 +1374,10 @@ export default function ReportWorkspace({
 
         // 4.1 Clinical Details room
         const clinDoc = new Y.Doc();
-        const clinProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-clinical_details`,
-            document: clinDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const clinProvider = createProvider(
+            `report-${report.id}-clinical_details`,
+            clinDoc,
+        );
         clinProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#10b981',
@@ -1382,12 +1387,10 @@ export default function ReportWorkspace({
 
         // 4.2 Comments Notes room
         const commDoc = new Y.Doc();
-        const commProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-comments_notes`,
-            document: commDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const commProvider = createProvider(
+            `report-${report.id}-comments_notes`,
+            commDoc,
+        );
         commProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#f59e0b',
@@ -1397,12 +1400,10 @@ export default function ReportWorkspace({
 
         // 4.3 Protocols room
         const protDoc = new Y.Doc();
-        const protProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-protocols`,
-            document: protDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const protProvider = createProvider(
+            `report-${report.id}-protocols`,
+            protDoc,
+        );
         protProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#2563eb',
@@ -1412,12 +1413,10 @@ export default function ReportWorkspace({
 
         // 4.4 Legend room
         const legDoc = new Y.Doc();
-        const legProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-legend`,
-            document: legDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const legProvider = createProvider(
+            `report-${report.id}-legend`,
+            legDoc,
+        );
         legProvider.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#64748b',
@@ -1427,12 +1426,10 @@ export default function ReportWorkspace({
 
         // 4.5 Insumos room (real-time reload notifier)
         const insDoc = new Y.Doc();
-        const insProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-insumos`,
-            document: insDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const insProvider = createProvider(
+            `report-${report.id}-insumos`,
+            insDoc,
+        );
         setInsumosDoc(insDoc);
         setInsumosProvider(insProvider);
 
@@ -1451,12 +1448,10 @@ export default function ReportWorkspace({
 
         // 5. Save Status room
         const saveDoc = new Y.Doc();
-        const saveProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-save-status`,
-            document: saveDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const saveProvider = createProvider(
+            `report-${report.id}-save-status`,
+            saveDoc,
+        );
 
         setSaveStatusDoc(saveDoc);
         setSaveStatusProvider(saveProvider);
@@ -1487,12 +1482,10 @@ export default function ReportWorkspace({
 
         // 6. Sections Order room
         const orderDoc = new Y.Doc();
-        const orderProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-sections_order`,
-            document: orderDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const orderProvider = createProvider(
+            `report-${report.id}-sections_order`,
+            orderDoc,
+        );
 
         setSectionsOrderDoc(orderDoc);
         setSectionsOrderProvider(orderProvider);
@@ -1540,12 +1533,10 @@ export default function ReportWorkspace({
 
         // 6.1. Open Text Label room
         const labelDoc = new Y.Doc();
-        const labelProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-open_text_label`,
-            document: labelDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const labelProvider = createProvider(
+            `report-${report.id}-open_text_label`,
+            labelDoc,
+        );
         setOpenTextLabelDoc(labelDoc);
         setOpenTextLabelProvider(labelProvider);
         const ytextLabel = labelDoc.getText('content');
@@ -1561,12 +1552,10 @@ export default function ReportWorkspace({
 
         // 6.2. Headings Toggles room
         const togglesDoc = new Y.Doc();
-        const togglesProvider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-headings_toggles`,
-            document: togglesDoc,
-            token: 'secure-token-or-session-id',
-        });
+        const togglesProvider = createProvider(
+            `report-${report.id}-headings_toggles`,
+            togglesDoc,
+        );
         setHeadingsTogglesDoc(togglesDoc);
         setHeadingsTogglesProvider(togglesProvider);
         const ytextToggles = togglesDoc.getText('content');
@@ -1597,12 +1586,10 @@ export default function ReportWorkspace({
 
         // 6.3. Open Text room
         const openTextD = new Y.Doc();
-        const openTextP = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-open_text`,
-            document: openTextD,
-            token: 'secure-token-or-session-id',
-        });
+        const openTextP = createProvider(
+            `report-${report.id}-open_text`,
+            openTextD,
+        );
         openTextP.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#6366f1',
@@ -1612,18 +1599,51 @@ export default function ReportWorkspace({
 
         // 6.4. Addendum room
         const addendumD = new Y.Doc();
-        const addendumP = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-addendum`,
-            document: addendumD,
-            token: 'secure-token-or-session-id',
-        });
+        const addendumP = createProvider(
+            `report-${report.id}-addendum`,
+            addendumD,
+        );
         addendumP.awareness?.setLocalStateField('user', {
             name: auth.user.name,
             color: auth.user.cursor_color || '#f59e0b',
         });
         setAddendumDoc(addendumD);
         setAddendumProvider(addendumP);
+
+        // 6.5. Status room
+        const statDoc = new Y.Doc();
+        const statProvider = createProvider(
+            `report-${report.id}-status`,
+            statDoc,
+        );
+        setStatusDoc(statDoc);
+        setStatusProvider(statProvider);
+
+        const ytextStat = statDoc.getText('content');
+        const handleStatYjsChange = () => {
+            const val = ytextStat.toString();
+
+            if (val && val !== specimenStatusRef.current) {
+                console.log(`Status changed via collaboration: ${val}`);
+                const statusLabels: Record<string, string> = {
+                    received: 'Recibido',
+                    macroscopic_review: 'Revisión Macroscópica',
+                    processing: 'Procesamiento',
+                    microscopic_review: 'Revisión Microscópica',
+                    finalized: 'Finalizado',
+                    delivered: 'Entregado',
+                    cancelled: 'Cancelado',
+                };
+                const statusName = statusLabels[val] || val;
+                toast.info(
+                    `El estado de la muestra ha cambiado a: ${statusName}`,
+                );
+                router.reload({
+                    only: ['specimen', 'report'],
+                });
+            }
+        };
+        ytextStat.observe(handleStatYjsChange);
 
         return () => {
             ytext.unobserve(handleYjsChange);
@@ -1634,6 +1654,7 @@ export default function ReportWorkspace({
             ytextOrder.unobserve(handleOrderYjsChange);
             ytextLabel.unobserve(handleLabelYjsChange);
             ytextToggles.unobserve(handleTogglesYjsChange);
+            ytextStat.unobserve(handleStatYjsChange);
             dProvider.destroy();
             dDoc.destroy();
             scProvider.destroy();
@@ -1668,6 +1689,26 @@ export default function ReportWorkspace({
             openTextD.destroy();
             addendumP.destroy();
             addendumD.destroy();
+            statProvider.destroy();
+            statDoc.destroy();
+
+            // Prevent Chromium "WebSocket is closed before the connection is established" warning
+            // when unmounting while the underlying socket is still in CONNECTING state
+            const rawWs = wsProvider.webSocket;
+            if (rawWs && rawWs.readyState === WebSocket.CONNECTING) {
+                rawWs.addEventListener(
+                    'open',
+                    () => {
+                        try {
+                            rawWs.close(1000, 'unmounted');
+                        } catch (_) {}
+                    },
+                    { once: true },
+                );
+                wsProvider.shouldConnect = false;
+                wsProvider.webSocket = null;
+            }
+            wsProvider.destroy();
             setDateDoc(null);
             setDateProvider(null);
             setSampleCollectionDateDoc(null);
@@ -1702,6 +1743,8 @@ export default function ReportWorkspace({
             setOpenTextProvider(null);
             setAddendumDoc(null);
             setAddendumProvider(null);
+            setStatusDoc(null);
+            setStatusProvider(null);
         };
     }, [report?.id]);
 
@@ -1778,67 +1821,6 @@ export default function ReportWorkspace({
 
         return removeListener;
     }, []);
-
-    const [statusDoc, setStatusDoc] = useState<Y.Doc | null>(null);
-    const [statusProvider, setStatusProvider] =
-        useState<HocuspocusProvider | null>(null);
-    const specimenStatusRef = useRef(specimen.status);
-    specimenStatusRef.current = specimen.status;
-
-    useEffect(() => {
-        specimenStatusRef.current = specimen.status;
-    }, [specimen.status]);
-
-    useEffect(() => {
-        if (!report) {
-            return;
-        }
-
-        const doc = new Y.Doc();
-        const provider = new HocuspocusProvider({
-            url: WS_COLLABORATION_SERVER_URL,
-            name: `report-${report.id}-status`,
-            document: doc,
-            token: 'secure-token-or-session-id',
-        });
-
-        setStatusDoc(doc);
-        setStatusProvider(provider);
-
-        const ytext = doc.getText('content');
-        const handleYjsChange = () => {
-            const val = ytext.toString();
-
-            if (val && val !== specimenStatusRef.current) {
-                console.log(`Status changed via collaboration: ${val}`);
-                const statusLabels: Record<string, string> = {
-                    received: 'Recibido',
-                    macroscopic_review: 'Revisión Macroscópica',
-                    processing: 'Procesamiento',
-                    microscopic_review: 'Revisión Microscópica',
-                    finalized: 'Finalizado',
-                    delivered: 'Entregado',
-                    cancelled: 'Cancelado',
-                };
-                const statusName = statusLabels[val] || val;
-                toast.info(
-                    `El estado de la muestra ha cambiado a: ${statusName}`,
-                );
-                router.reload({
-                    only: ['specimen', 'report'],
-                });
-            }
-        };
-        ytext.observe(handleYjsChange);
-
-        return () => {
-            ytext.unobserve(handleYjsChange);
-            provider.destroy();
-            doc.destroy();
-            setStatusDoc(null);
-            setStatusProvider(null);
-        };
-    }, [report?.id]);
 
     const allCollaborators = [
         { name: auth.user.name, color: auth.user.cursor_color || '#3b82f6' },
@@ -2881,6 +2863,15 @@ export default function ReportWorkspace({
                                                 </span>{' '}
                                                 <strong className="text-card-foreground">
                                                     {specimen.anatomic_site ||
+                                                        'N/A'}
+                                                </strong>
+                                            </p>
+                                            <p className="break-words whitespace-pre-line">
+                                                <span className="font-medium text-muted-foreground">
+                                                    Notas Clínicas:
+                                                </span>{' '}
+                                                <strong className="text-card-foreground">
+                                                    {specimen.clinical_notes ||
                                                         'N/A'}
                                                 </strong>
                                             </p>

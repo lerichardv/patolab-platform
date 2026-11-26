@@ -8,11 +8,13 @@ const KanbanColumnSentinel = ({
     priorityId,
     totalCount,
     visibleCount,
+    isLoading,
     onLoadMore,
 }: {
     priorityId: number;
     totalCount: number;
     visibleCount: number;
+    isLoading: boolean;
     onLoadMore: (priorityId: number) => void;
 }) => {
     const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -20,7 +22,7 @@ const KanbanColumnSentinel = ({
     useEffect(() => {
         const node = sentinelRef.current;
 
-        if (!node || visibleCount >= totalCount) {
+        if (!node || visibleCount >= totalCount || isLoading) {
             return;
         }
 
@@ -38,7 +40,7 @@ const KanbanColumnSentinel = ({
         return () => {
             observer.unobserve(node);
         };
-    }, [priorityId, totalCount, visibleCount, onLoadMore]);
+    }, [priorityId, totalCount, visibleCount, isLoading, onLoadMore]);
 
     return (
         <div
@@ -46,17 +48,20 @@ const KanbanColumnSentinel = ({
             className="my-2 flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground transition-all hover:border-primary/50 hover:bg-primary/10"
         >
             <div className="flex items-center gap-2 font-medium text-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                {isLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                )}
                 <span>
                     Mostrando {visibleCount} de {totalCount} muestras
                 </span>
             </div>
             <button
                 type="button"
+                disabled={isLoading}
                 onClick={() => onLoadMore(priorityId)}
-                className="mt-0.5 text-[11px] font-semibold text-primary hover:underline"
+                className="mt-0.5 text-[11px] font-semibold text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-50"
             >
-                Cargar más muestras
+                {isLoading ? 'Cargando...' : 'Cargar más muestras'}
             </button>
         </div>
     );
@@ -64,7 +69,7 @@ const KanbanColumnSentinel = ({
 
 export interface KanbanColumnProps {
     priority: Priority;
-    visibleCounts: Record<number, number>;
+    isLoadingMore: boolean;
     auth: {
         permissions?: string[];
         [key: string]: any;
@@ -84,7 +89,7 @@ export interface KanbanColumnProps {
 
 export function KanbanColumn({
     priority,
-    visibleCounts,
+    isLoadingMore,
     auth,
     isSelectionMode,
     selectedIds,
@@ -98,14 +103,12 @@ export function KanbanColumn({
     handleSendReportClick,
     handleLoadMore,
 }: KanbanColumnProps) {
-    const totalSpecimens = priority.specimens.length;
-    const isPaginated = totalSpecimens > 25;
-    const visibleLimit = isPaginated
-        ? visibleCounts[priority.id] || 25
-        : totalSpecimens;
-    const visibleSpecimens = isPaginated
-        ? priority.specimens.slice(0, visibleLimit)
-        : priority.specimens;
+    const loadedSpecimens = priority.specimens || [];
+    const loadedCount = loadedSpecimens.length;
+    const totalSpecimens = priority.pagination?.total ?? loadedCount;
+    const hasMore = Boolean(
+        priority.pagination?.has_more && loadedCount < totalSpecimens,
+    );
 
     return (
         <div
@@ -141,7 +144,7 @@ export function KanbanColumn({
                             ref={provided.innerRef}
                             className="flex min-h-[150px] flex-1 flex-col gap-3"
                         >
-                            {visibleSpecimens.map((specimen, index) => (
+                            {loadedSpecimens.map((specimen, index) => (
                                 <KanbanCard
                                     key={specimen.id}
                                     specimen={specimen}
@@ -163,11 +166,12 @@ export function KanbanColumn({
                                     }
                                 />
                             ))}
-                            {isPaginated && visibleLimit < totalSpecimens && (
+                            {hasMore && (
                                 <KanbanColumnSentinel
                                     priorityId={priority.id}
                                     totalCount={totalSpecimens}
-                                    visibleCount={visibleLimit}
+                                    visibleCount={loadedCount}
+                                    isLoading={isLoadingMore}
                                     onLoadMore={handleLoadMore}
                                 />
                             )}

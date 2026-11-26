@@ -6,6 +6,7 @@ import {
     Loader2,
     Check,
     Send,
+    ShieldCheck,
 } from 'lucide-react';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { toast } from 'sonner';
@@ -27,6 +28,7 @@ interface AIGrammarSheetProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     selectedText: string;
+    imageCount?: number;
     onReplace: (correctedText: string, originalText: string) => void;
 }
 
@@ -112,6 +114,7 @@ export default function AIGrammarSheet({
     open,
     onOpenChange,
     selectedText,
+    imageCount = 0,
     onReplace,
 }: AIGrammarSheetProps) {
     const [originalText, setOriginalText] = useState('');
@@ -316,6 +319,26 @@ export default function AIGrammarSheet({
                             </span>
                         </div>
                     </div>
+
+                    {imageCount > 0 && (
+                        <div className="flex items-start gap-3 rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3 text-xs text-indigo-800 shadow-sm dark:text-indigo-200">
+                            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                            <div className="space-y-0.5">
+                                <p className="font-semibold text-indigo-950 dark:text-indigo-100">
+                                    {imageCount === 1
+                                        ? '1 imagen / galería detectada'
+                                        : `${imageCount} imágenes / galerías detectadas`}{' '}
+                                    en la selección
+                                </p>
+                                <p className="text-[11px] leading-normal text-muted-foreground">
+                                    El autocorrector optimizará únicamente el
+                                    texto. Todas las imágenes y galerías se
+                                    conservarán intactas en su posición original
+                                    al aplicar los cambios.
+                                </p>
+                            </div>
+                        </div>
+                    )}
 
                     <div className="space-y-2">
                         <span className="flex items-center gap-1.5 text-xs font-bold tracking-wider text-muted-foreground uppercase">

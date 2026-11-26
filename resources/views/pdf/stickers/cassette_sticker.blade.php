@@ -61,21 +61,58 @@
         }
 
         .cutting-col {
-            width: 0.15in;
+            width: 0.14in;
             height: 100%;
             display: flex;
             align-items: center;
             justify-content: center;
             overflow: hidden;
+            flex-shrink: 0;
+        }
+
+        .cutting-col.len-1 {
+            width: 0.14in;
+        }
+
+        .cutting-col.len-1 .cutting-code-letter {
+            font-size: 13pt;
+            letter-spacing: 0;
+        }
+
+        .cutting-col.len-2 {
+            width: 0.19in;
+        }
+
+        .cutting-col.len-2 .cutting-code-letter {
+            font-size: 10pt;
+            letter-spacing: -0.2px;
+        }
+
+        .cutting-col.len-3 {
+            width: 0.23in;
+        }
+
+        .cutting-col.len-3 .cutting-code-letter {
+            font-size: 8pt;
+            letter-spacing: -0.3px;
+        }
+
+        .cutting-col.len-4 {
+            width: 0.27in;
+        }
+
+        .cutting-col.len-4 .cutting-code-letter {
+            font-size: 6.8pt;
+            letter-spacing: -0.35px;
         }
 
         .cutting-code-letter {
-            font-size: 13pt;
             font-weight: bold;
             line-height: 0.9;
             color: #000000;
             text-align: center;
             text-transform: uppercase;
+            white-space: nowrap;
         }
 
         .info-col {
@@ -103,7 +140,7 @@
         .specimen-line {
             font-size: 4.8pt;
             font-weight: bold;
-            letter-spacing: 0.1px;
+            letter-spacing: -0.15px;
             color: #000000;
             white-space: nowrap;
             overflow: hidden;
@@ -122,9 +159,13 @@
 </head>
 <body>
     @foreach ($labels as $label)
+        @php
+            $rawCode = trim((string) ($label['cutting_code'] ?? ''));
+            $cLen = min(max(mb_strlen($rawCode), 1), 4);
+        @endphp
         <div class="cassette-page">
-            <div class="cutting-col">
-                <span class="cutting-code-letter">{{ strtoupper($label['cutting_code']) }}</span>
+            <div class="cutting-col len-{{ $cLen }}">
+                <span class="cutting-code-letter">{{ strtoupper($rawCode) }}</span>
             </div>
 
             <div class="info-col">

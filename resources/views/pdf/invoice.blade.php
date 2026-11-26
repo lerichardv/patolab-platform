@@ -649,11 +649,29 @@
         <div class="totals-left">
             <div style="margin-bottom: 12px;">{{ $totalWords }}</div>
 
-            <div style="font-size: 7.5px; font-weight: normal; color: #4b5563; line-height: 1.25; text-align: justify; margin-bottom: 20px;">
-                <strong>Autorización para el tratamiento y divulgación de información médica*:</strong> El paciente o su representante autoriza a PatoLab a registrar y utilizar la información proporcionada para fines diagnósticos y administrativos, así como a entregar los informes y/o material biológico únicamente a las personas o instituciones autorizadas y registradas en el sistema al momento del ingreso de la muestra, de conformidad con las normas de confidencialidad y protección de datos aplicables.
+            <div style="font-size: 8px; font-weight: normal; color: #374151; line-height: 1.3; text-align: left; margin-bottom: 16px;">
+                <div style="font-weight: 700; color: #1f2937; margin-bottom: 2px;">
+                    Autorización para el tratamiento y divulgación de información médica
+                </div>
+                <div style="margin-bottom: 5px;">
+                    El paciente o su representante autoriza a PatoLab a utilizar sus datos para fines diagnósticos y administrativos y a entregar informes y material solo a personas o instituciones autorizadas y registradas al ingreso de la muestra, conforme a las normas de confidencialidad y protección de datos.
+                </div>
+                <div style="font-weight: 700; color: #1f2937; margin-bottom: 2px;">
+                    Tiempos estimados de entrega de material solicitado (en caso de ser requerido):
+                </div>
+                <div style="margin-bottom: 2px;">
+                    Bloques de parafina: <span style="font-weight: 700; color: #1f2937; background-color: #fef08a; padding: 0px 3px; border-radius: 2px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">4 días hábiles</span>
+                </div>
+                <div style="margin-bottom: 2px;">
+                    Láminas de biopsias pequeñas: <span style="font-weight: 700; color: #1f2937; background-color: #fef08a; padding: 0px 3px; border-radius: 2px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">5 días hábiles</span>
+                    <div>(por requerir escaneo previo del material para documentación interna).</div>
+                </div>
+                <div style="margin-top: 3px;">
+                    Resecciones, biopsias radicales y piezas grandes: <span style="font-weight: 700; color: #1f2937; background-color: #fef08a; padding: 0px 3px; border-radius: 2px; -webkit-print-color-adjust: exact; print-color-adjust: exact;">solo se entregan bloques.</span>
+                </div>
             </div>
 
-            <div style="margin-top: 25px; text-align: left;">
+            <div style="margin-top: 20px; text-align: left;">
                 <div style="border-top: 1px solid #9ca3af; width: 220px; display: inline-block; margin-bottom: 3px;"></div>
                 <div style="font-size: 8.5px; font-weight: 600; color: #374151;">
                     Firma Paciente/Representante: {{ $customer->name }}

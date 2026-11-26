@@ -1,5 +1,5 @@
 import { Printer, QrCode, ChevronDown } from 'lucide-react';
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
@@ -15,6 +15,8 @@ import type {
     StickerPreviewItem,
     CassettePreviewItem,
 } from './types';
+
+const EMPTY_ARRAY: never[] = [];
 
 interface StickerPrintDropdownProps {
     specimenId?: number;
@@ -36,9 +38,9 @@ export default function StickerPrintDropdown({
     specimenIds,
     cuttingId,
     cuttingIds,
-    cuttingsAvailable = [],
-    previewSpecimens,
-    previewCuttings,
+    cuttingsAvailable = EMPTY_ARRAY,
+    previewSpecimens = EMPTY_ARRAY,
+    previewCuttings = EMPTY_ARRAY,
     variant = 'outline',
     size = 'sm',
     label = 'Imprimir Stickers',
@@ -53,8 +55,14 @@ export default function StickerPrintDropdown({
         setSheetOpen(true);
     };
 
-    const resolvedSpecimenIds = specimenId ? [specimenId] : specimenIds;
-    const resolvedCuttingIds = cuttingId ? [cuttingId] : cuttingIds;
+    const resolvedSpecimenIds = useMemo(
+        () => (specimenId ? [specimenId] : (specimenIds ?? EMPTY_ARRAY)),
+        [specimenId, specimenIds],
+    );
+    const resolvedCuttingIds = useMemo(
+        () => (cuttingId ? [cuttingId] : (cuttingIds ?? EMPTY_ARRAY)),
+        [cuttingId, cuttingIds],
+    );
 
     return (
         <>
@@ -110,7 +118,9 @@ export default function StickerPrintDropdown({
                 open={sheetOpen}
                 onOpenChange={setSheetOpen}
                 initialType={selectedType}
+                specimenId={specimenId}
                 specimenIds={resolvedSpecimenIds}
+                cuttingId={cuttingId}
                 cuttingIds={resolvedCuttingIds}
                 cuttingsAvailable={cuttingsAvailable}
                 previewSpecimens={previewSpecimens}

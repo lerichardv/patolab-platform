@@ -33,6 +33,7 @@ use App\Services\InvoicePaymentService;
 use App\Services\InvoicePdfService;
 use App\Services\ReportPdfService;
 use App\Services\ResendService;
+use App\Services\SpecimenBoardQueryService;
 use App\Services\SpecimenStatusService;
 use App\Services\WhatsAppService;
 use Carbon\Carbon;
@@ -50,173 +51,134 @@ use Inertia\Inertia;
 
 class SpecimenController extends Controller
 {
-    public function index(Request $request)
+    public const KANBAN_PER_PAGE = 25;
+
+    public function index(Request $request, SpecimenBoardQueryService $queryService)
     {
         Gate::authorize('specimens.view');
-        $userId = auth()->id();
 
-        // 1. Status Filter
-        $statusCookie = $request->cookie("status_filter_specimens_user_{$userId}");
-        $statuses = $request->get('status');
-        if (! $request->has('status') && $statusCookie) {
-            $statuses = json_decode($statusCookie, true);
-        }
-        $validStatuses = ['received', 'macroscopic_review', 'processing', 'microscopic_review', 'finalized', 'delivered', 'cancelled'];
-        if (! $statuses || ! is_array($statuses)) {
-            $statuses = ['received', 'macroscopic_review', 'processing', 'microscopic_review'];
-        } else {
-            $statuses = array_values(array_intersect($statuses, $validStatuses));
-            if (empty($statuses)) {
-                $statuses = ['received', 'macroscopic_review', 'processing', 'microscopic_review'];
-            }
-        }
-        if ($request->has('status')) {
-            cookie()->queue(cookie("status_filter_specimens_user_{$userId}", json_encode($statuses), 525600, null, null, null, false));
-        }
+        $filters = $this->resolveKanbanFilters($request, queueCookies: true);
 
-        // 2. Specimen Type Filter
-        $specimenTypeId = $request->get('specimen_type_id');
-        if ($specimenTypeId === 'all' || $specimenTypeId === null || $specimenTypeId === '') {
-            $specimenTypeIds = null;
-        } elseif ($specimenTypeId === 'none' || (is_array($specimenTypeId) && empty($specimenTypeId))) {
-            $specimenTypeIds = [];
-        } else {
-            $specimenTypeIds = is_array($specimenTypeId) ? array_map('strval', $specimenTypeId) : [strval($specimenTypeId)];
-        }
-
-        // 3. Examination Filter
-        $examinationId = $request->get('examination_id');
-        if ($examinationId === 'all' || $examinationId === null || $examinationId === '') {
-            $examinationIds = null;
-        } elseif ($examinationId === 'none' || (is_array($examinationId) && empty($examinationId))) {
-            $examinationIds = [];
-        } else {
-            $examinationIds = is_array($examinationId) ? array_map('strval', $examinationId) : [strval($examinationId)];
-        }
-
-        // 4. Date Range Filter
-        $resolvedDates = DateFilterService::resolveFilter(
-            $request->cookie("date_filter_specimens_user_{$userId}"),
-            $request->get('date_from'),
-            $request->get('date_to')
+        $resolveBoard = fn (): array => $queryService->resolveBoardData(
+            $filters,
+            perPage: self::KANBAN_PER_PAGE,
+            priorityOrderDirection: 'desc',
+            includeAvailableGroups: true,
+            forMyAssignments: false,
         );
-        $dateFrom = $resolvedDates['from'];
-        $dateTo = $resolvedDates['to'];
 
-        if ($request->has('date_from') || $request->has('date_to')) {
-            cookie()->queue(DateFilterService::getCookieToQueue(
-                "date_filter_specimens_user_{$userId}",
-                $dateFrom,
-                $dateTo,
-                $resolvedDates['range']
-            ));
-        }
+        $shouldLoadSync = app()->runningUnitTests()
+            && ! $request->hasHeader('X-Inertia-Partial-Data')
+            && ! $request->has('test_defer');
 
-        $searchSpecimen = $request->get('specimen') ?: $request->get('search');
+        $syncBoard = $shouldLoadSync ? $resolveBoard() : null;
 
         return Inertia::render('specimens/index', [
-            'priorities' => app()->runningUnitTests() && ! $request->hasHeader('X-Inertia-Partial-Data') && ! $request->has('test_defer')
-                ? $this->getPrioritiesWithSpecimens($statuses, $specimenTypeIds, $examinationIds, $dateFrom, $dateTo, $searchSpecimen)
-                : Inertia::defer(fn () => $this->getPrioritiesWithSpecimens($statuses, $specimenTypeIds, $examinationIds, $dateFrom, $dateTo, $searchSpecimen)),
+            'priorities' => $syncBoard !== null
+                ? $syncBoard['priorities']
+                : Inertia::defer(fn () => $resolveBoard()['priorities']),
+            'availableGroups' => $syncBoard !== null
+                ? $syncBoard['available_groups']
+                : Inertia::defer(fn () => $resolveBoard()['available_groups']),
             'specimenTypes' => SpecimenType::with('activeStates')->where('active', true)->get(),
             'examinations' => SpecimenTypeExamination::where('active', true)->with('prices')->get(),
             'settings' => Setting::all()->pluck('setting_value', 'setting_key'),
-            'usersList' => User::where('active', true)->orderBy('name')->get(),
+            'usersList' => User::where('active', true)->orderBy('name')->get(['id', 'name', 'email', 'role_id']),
             'filters' => [
-                'status' => $statuses,
-                'specimen_type_id' => $specimenTypeIds === null ? 'all' : (empty($specimenTypeIds) ? 'none' : $specimenTypeIds),
-                'examination_id' => $examinationIds === null ? 'all' : (empty($examinationIds) ? 'none' : $examinationIds),
-                'date_from' => $dateFrom,
-                'date_to' => $dateTo,
-                'search' => $request->get('search'),
+                'status' => $filters['statuses'],
+                'specimen_type_id' => SpecimenBoardQueryService::formatIdListFilter($filters['specimen_type_ids']),
+                'examination_id' => SpecimenBoardQueryService::formatIdListFilter($filters['examination_ids']),
+                'date_from' => $filters['date_from'],
+                'date_to' => $filters['date_to'],
+                'search' => $filters['raw_search'],
+                'group_id' => $filters['group_id'] !== null ? (string) $filters['group_id'] : 'all',
+                'expired_only' => $filters['expired_only'],
+                'sort_order' => $filters['sort_order'],
             ],
         ]);
     }
 
-    /**
-     * Get priorities with eagerly loaded filtered specimens for the Kanban board.
-     */
-    protected function getPrioritiesWithSpecimens(array $statuses, ?array $specimenTypeIds, ?array $examinationIds, ?string $dateFrom, ?string $dateTo, ?string $searchSpecimen = null)
+    public function loadMore(Request $request, SpecimenBoardQueryService $queryService): JsonResponse
     {
-        $priorities = Priority::orderBy('order', 'desc')->get();
+        Gate::authorize('specimens.view');
 
-        $priorities->load(['specimens' => function ($q) use ($statuses, $specimenTypeIds, $examinationIds, $dateFrom, $dateTo, $searchSpecimen) {
-            $q->where('specimen.active', true);
+        $validated = $request->validate([
+            'priority_id' => 'required|integer|exists:priorities,id',
+            'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1|max:50',
+        ]);
 
-            $applyFilters = function ($sub) use ($statuses, $specimenTypeIds, $examinationIds, $dateFrom, $dateTo) {
-                // Filter by statuses
-                if (! empty($statuses)) {
-                    $sub->whereIn('specimen.status', $statuses);
-                }
+        $filters = $this->resolveKanbanFilters($request, queueCookies: false);
 
-                // Filter by specimen type
-                if ($specimenTypeIds !== null) {
-                    if (empty($specimenTypeIds)) {
-                        $sub->whereRaw('1 = 0');
-                    } else {
-                        $sub->whereIn('specimen.specimen_type', $specimenTypeIds);
-                    }
-                }
+        $result = $queryService->loadMoreForPriority(
+            priorityId: (int) $validated['priority_id'],
+            page: (int) ($validated['page'] ?? 2),
+            perPage: (int) ($validated['per_page'] ?? self::KANBAN_PER_PAGE),
+            filters: $filters,
+            forMyAssignments: false,
+        );
 
-                // Filter by examination
-                if ($examinationIds !== null) {
-                    if (empty($examinationIds)) {
-                        $sub->whereRaw('1 = 0');
-                    } else {
-                        $sub->whereIn('specimen.specimen_type_examination', $examinationIds);
-                    }
-                }
+        return response()->json($result);
+    }
 
-                // Filter by date range
-                if (! empty($dateFrom)) {
-                    $sub->where('specimen.created_at', '>=', $dateFrom.' 00:00:00');
-                }
-                if (! empty($dateTo)) {
-                    $sub->where('specimen.created_at', '<=', $dateTo.' 23:59:59');
-                }
-            };
+    /**
+     * Resolve and normalize Kanban board filters from request and user cookies.
+     *
+     * @return array<string, mixed>
+     */
+    protected function resolveKanbanFilters(Request $request, bool $queueCookies): array
+    {
+        $userId = (int) auth()->id();
 
-            if (! empty($searchSpecimen)) {
-                $q->where(function ($query) use ($applyFilters, $searchSpecimen) {
-                    $query->where($applyFilters)
-                        ->orWhere('specimen.sequence_code', $searchSpecimen);
-                });
-            } else {
-                $applyFilters($q);
-            }
+        $statuses = SpecimenBoardQueryService::resolveStatuses(
+            $request->get('status'),
+            $request->cookie("status_filter_specimens_user_{$userId}"),
+            $request->has('status'),
+        );
 
-            $q->with([
-                'customerRelation:id,name,id_number',
-                'type:id,name,requires_report',
-                'examination:id,name',
-                'examinations:id,name',
-                'category:id,name,unit,quantity,intern_unit,intern_quantity',
-                'group:id,name',
-                'group.invoice:id,specimen_group_id,full_invoice_number,invoice_number',
-                'invoiceRelation:id,specimen_id,full_invoice_number,invoice_number,individual_customer_id',
-                'invoiceRelation.individualCustomer:id,name,id_number',
-                'users:users.id,name',
-                'collaborators:users.id,name',
-            ])
-                ->leftJoin(\DB::raw('(SELECT specimen_id, priority_id, MIN(`order`) as board_order FROM priorities_specimens_order GROUP BY specimen_id, priority_id) as pso'), function ($join) {
-                    $join->on('specimen.id', '=', 'pso.specimen_id')
-                        ->on('specimen.priority_id', '=', 'pso.priority_id');
-                })
-                ->select('specimen.*', 'pso.board_order')
-                ->orderBy('board_order', 'asc')
-                ->orderBy('specimen.created_at', 'desc');
-        }]);
+        if ($queueCookies && $request->has('status')) {
+            cookie()->queue(cookie("status_filter_specimens_user_{$userId}", json_encode($statuses), 525600, null, null, null, false));
+        }
 
-        $priorities->each(function ($priority) {
-            $priority->specimens->makeHidden([
-                'expected_finalization_date',
-                'expected_internal_finalization_date',
-                'next_status',
-                'next_status_label',
-            ]);
-        });
+        $specimenTypeIds = SpecimenBoardQueryService::parseIdListFilter($request->get('specimen_type_id'));
+        $examinationIds = SpecimenBoardQueryService::parseIdListFilter($request->get('examination_id'));
 
-        return $priorities;
+        $resolvedDates = DateFilterService::resolveFilter(
+            $request->cookie("date_filter_specimens_user_{$userId}"),
+            $request->get('date_from'),
+            $request->get('date_to'),
+        );
+
+        if ($queueCookies && ($request->has('date_from') || $request->has('date_to'))) {
+            cookie()->queue(DateFilterService::getCookieToQueue(
+                "date_filter_specimens_user_{$userId}",
+                $resolvedDates['from'],
+                $resolvedDates['to'],
+                $resolvedDates['range'],
+            ));
+        }
+
+        $rawGroupId = $request->get('group_id');
+        $groupId = ($rawGroupId !== null && $rawGroupId !== '' && $rawGroupId !== 'all' && is_numeric($rawGroupId))
+            ? (int) $rawGroupId
+            : null;
+
+        $rawSearch = trim((string) ($request->get('search') ?? ''));
+        $search = mb_strlen($rawSearch) >= SpecimenBoardQueryService::MIN_SEARCH_LENGTH ? $rawSearch : null;
+
+        return [
+            'statuses' => $statuses,
+            'specimen_type_ids' => $specimenTypeIds,
+            'examination_ids' => $examinationIds,
+            'date_from' => $resolvedDates['from'],
+            'date_to' => $resolvedDates['to'],
+            'group_id' => $groupId,
+            'search' => $search,
+            'raw_search' => $rawSearch,
+            'expired_only' => $request->boolean('expired_only'),
+            'sort_order' => $request->get('sort_order') === 'asc' ? 'asc' : 'desc',
+            'exact_specimen_code' => $request->get('specimen') ?: null,
+        ];
     }
 
     public function store(Request $request)
@@ -1329,6 +1291,8 @@ class SpecimenController extends Controller
         ]);
 
         DB::transaction(function () use ($validated) {
+            $touchedByPriority = [];
+
             foreach ($validated['items'] as $item) {
                 $specimen = Specimen::find($item['id']);
                 if ($specimen && $specimen->priority_id != $item['priority_id']) {
@@ -1343,6 +1307,29 @@ class SpecimenController extends Controller
                     ['priority_id' => $item['priority_id'], 'specimen_id' => $item['id']],
                     ['order' => $item['order']]
                 );
+
+                $priorityId = (int) $item['priority_id'];
+                $touchedByPriority[$priorityId]['ids'][] = (int) $item['id'];
+                $touchedByPriority[$priorityId]['max_order'] = max(
+                    $touchedByPriority[$priorityId]['max_order'] ?? 0,
+                    (int) $item['order']
+                );
+            }
+
+            // Re-sequence any unloaded specimens in touched priority columns so they remain ordered after loaded items.
+            foreach ($touchedByPriority as $priorityId => $meta) {
+                $remainingOrders = PrioritySpecimenOrder::where('priority_id', $priorityId)
+                    ->whereNotIn('specimen_id', $meta['ids'])
+                    ->orderBy('order', 'asc')
+                    ->get();
+
+                $nextOrder = $meta['max_order'] + 1;
+                foreach ($remainingOrders as $orderRow) {
+                    if ($orderRow->order < $nextOrder) {
+                        $orderRow->update(['order' => $nextOrder]);
+                    }
+                    $nextOrder = max($nextOrder, $orderRow->order) + 1;
+                }
             }
         });
 
@@ -2030,9 +2017,18 @@ class SpecimenController extends Controller
             'group.invoice.transferBank',
             'group.invoice.caiRange',
             'group.invoice.invoiceSpecimens.examination',
-            'group.specimens.examinations',
-            'group.specimens.specimenExaminations.examination',
-            'report',
+            'report' => function ($query) {
+                $query->select([
+                    'id',
+                    'report_code',
+                    'report_file',
+                    'report_date',
+                    'finalization_date',
+                    'auto_finalization_date',
+                    'generated_at',
+                    'report_validation_token',
+                ]);
+            },
             'cuttings.code',
             'workOrders.task',
             'workOrders.users',

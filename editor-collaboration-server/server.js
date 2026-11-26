@@ -406,6 +406,7 @@ const extensions = [
         undoRedo: false,
         bulletList: false,
         trailingNode: false,
+        underline: false,
     }),
     TextStyle,
     FontSize,
@@ -428,7 +429,7 @@ const extensions = [
 ];
 
 const webhookUrl =
-    process.env.WEBHOOK_URL || 'http://127.0.0.1:8001/api/collaboration';
+    process.env.WEBHOOK_URL || 'http://127.0.0.1:8000/api/collaboration';
 
 /**
  * Fix 3: Retry a POST to the Laravel webhook up to maxRetries times with linear backoff.
@@ -436,32 +437,38 @@ const webhookUrl =
  */
 const fetchWithRetry = async (url, bodyJson, maxRetries = 3) => {
     let lastError;
+    const candidateUrls = [url];
+    if (url.includes(':8001')) {
+        candidateUrls.push(url.replace(':8001', ':8000'));
+    } else if (url.includes(':8000')) {
+        candidateUrls.push(url.replace(':8000', ':8001'));
+    }
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        try {
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: AbortSignal.timeout(8000),
-                body: bodyJson,
-            });
+        for (const targetUrl of candidateUrls) {
+            try {
+                const res = await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: AbortSignal.timeout(4000),
+                    body: bodyJson,
+                });
 
-            if (res.ok) {
-                return res;
+                if (res.ok) {
+                    return res;
+                }
+            } catch (err) {
+                lastError = err;
             }
+        }
 
-            throw new Error(`HTTP ${res.status}`);
-        } catch (err) {
-            lastError = err;
-
-            if (attempt < maxRetries) {
-                const delay = attempt * 1000;
-                console.warn(
-                    `[onStoreDocument] Attempt ${attempt} failed, retrying in ${delay}ms...`,
-                    err.message,
-                );
-                await new Promise((r) => setTimeout(r, delay));
-            }
+        if (attempt < maxRetries) {
+            const delay = attempt * 300;
+            console.warn(
+                `[webhook] Attempt ${attempt} failed, retrying in ${delay}ms...`,
+                lastError?.message,
+            );
+            await new Promise((r) => setTimeout(r, delay));
         }
     }
 
@@ -491,6 +498,7 @@ const isPlainTextField = (documentName) => {
         documentName.endsWith('-sections_order') ||
         documentName.endsWith('-open_text_label') ||
         documentName.endsWith('-headings_toggles') ||
+        documentName.endsWith('-clinical_notes') ||
         documentName.endsWith('-insumos')
     );
 };
@@ -520,12 +528,15 @@ const customWebhookExtension = {
 
             return {
                 documentState: resData.document || null,
+                initialContent:
+                    resData.content !== undefined ? resData.content : null,
             };
         } catch (error) {
             console.error(`[webhook:onConnect] Error:`, error.message);
 
             return {
                 documentState: null,
+                initialContent: null,
             };
         }
     },
@@ -581,23 +592,28 @@ const customWebhookExtension = {
         if (!isLoaded) {
             const isPlainText = isPlainTextField(data.documentName);
 
-            // 2. Fetch initial HTML/content from Laravel using fetchWithRetry BEFORE modifying document
-            const res = await fetchWithRetry(
-                webhookUrl,
-                JSON.stringify({
-                    event: 'create',
-                    payload: {
-                        documentName: data.documentName,
-                        requestParameters: Object.fromEntries(
-                            data.requestParameters.entries(),
-                        ),
-                    },
-                }),
-                3,
-            );
+            // 2. Fetch initial HTML/content: use initialContent from onConnect context if present,
+            // avoiding an extra HTTP roundtrip to Laravel
+            let htmlContent = data.context?.initialContent;
 
-            const resData = await res.json();
-            const htmlContent = resData.content;
+            if (htmlContent === null || htmlContent === undefined) {
+                const res = await fetchWithRetry(
+                    webhookUrl,
+                    JSON.stringify({
+                        event: 'create',
+                        payload: {
+                            documentName: data.documentName,
+                            requestParameters: Object.fromEntries(
+                                data.requestParameters.entries(),
+                            ),
+                        },
+                    }),
+                    3,
+                );
+
+                const resData = await res.json();
+                htmlContent = resData.content;
+            }
 
             if (htmlContent) {
                 if (isPlainText) {
@@ -638,7 +654,8 @@ const customWebhookExtension = {
                         );
                         // Clear previous empty nodes atomically within transact and apply new update
                         data.document.transact(() => {
-                            const yxml = data.document.getXmlFragment('content');
+                            const yxml =
+                                data.document.getXmlFragment('content');
 
                             if (yxml.length > 0) {
                                 yxml.delete(0, yxml.length);
@@ -820,7 +837,7 @@ app.post('/api/dictate-chunk', upload.single('audio'), async (req, res) => {
 });
 
 app.post('/api/fix-grammar', express.json(), async (req, res) => {
-    const { text, reportId, docName } = req.body;
+    const { text } = req.body;
 
     if (!text || text.trim() === '') {
         return res
@@ -874,37 +891,9 @@ app.post('/api/fix-grammar', express.json(), async (req, res) => {
 
         console.log('[OpenAI Grammar] Corrected text successfully.');
 
-        if (reportId && docName) {
-            const targetRoom = `report-${reportId}-${docName}`;
-
-            try {
-                const activeDoc = hocuspocus.documents.get(targetRoom);
-
-                if (activeDoc && correctedText.length > 0) {
-                    activeDoc.transact(() => {
-                        const ytext = activeDoc.getText('content');
-                        ytext.delete(0, ytext.length);
-                        ytext.insert(0, correctedText);
-                    });
-
-                    return res.json({
-                        success: true,
-                        text: correctedText,
-                        injected: true,
-                    });
-                }
-            } catch (err) {
-                console.error(
-                    `[OpenAI Grammar] Error updating Yjs document:`,
-                    err,
-                );
-            }
-        }
-
         return res.json({
             success: true,
             text: correctedText,
-            injected: false,
         });
     } catch (error) {
         console.error('Error en OpenAI Corrector:', error);

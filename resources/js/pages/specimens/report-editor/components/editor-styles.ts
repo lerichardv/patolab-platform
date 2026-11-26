@@ -296,7 +296,73 @@ export const editorStyles = `
     margin-bottom: 0.50mm;
     display: block;
   }
-  .tiptap img.ProseMirror-selectednode { outline: 2px solid #6366f1; outline-offset: 2px; }
+  .tiptap img.ProseMirror-selectednode,
+  .tiptap .tiptap-image-selected,
+  .tiptap [data-resize-container].tiptap-image-selected {
+    outline: 2.5px solid #6366f1 !important;
+    outline-offset: 3px !important;
+    border-radius: 6px !important;
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.25) !important;
+    position: relative !important;
+    transition: outline 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .tiptap .tiptap-image-selected img,
+  .tiptap img.ProseMirror-selectednode {
+    filter: brightness(0.92) contrast(1.05);
+  }
+
+  /* Badge indicator for selected image */
+  .tiptap [data-resize-container].tiptap-image-selected::after,
+  .tiptap .image-wrapper.tiptap-image-selected::after {
+    content: '✓ Imagen seleccionada';
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background-color: rgba(79, 70, 229, 0.92);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    z-index: 50;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    letter-spacing: 0.025em;
+    backdrop-filter: blur(4px);
+  }
+
+  /* Badge indicator for gallery / image grid */
+  .tiptap .tiptap-image-grid-selected {
+    outline: 2.5px solid #6366f1 !important;
+    outline-offset: 4px !important;
+    border-radius: 10px !important;
+    box-shadow: 0 0 0 5px rgba(99, 102, 241, 0.25) !important;
+    position: relative !important;
+  }
+
+  .tiptap .tiptap-image-grid-selected::after {
+    content: '✓ Galería seleccionada';
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    background-color: rgba(79, 70, 229, 0.92);
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    z-index: 50;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    letter-spacing: 0.025em;
+    backdrop-filter: blur(4px);
+  }
+
+  /* Prevent double badge inside gallery */
+  .tiptap .tiptap-image-grid-selected .tiptap-image-selected::after {
+    display: none !important;
+  }
 
   /* ── Image Alignment ── */
   .tiptap img[style*="text-align: center"],
@@ -690,12 +756,26 @@ export const editorStyles = `
     display: none;
     pointer-events: none;
     position: absolute;
+    width: 2px;
+    height: 24px;
+    margin-left: 2px;
+    z-index: 30;
+  }
+  .tiptap.ProseMirror-focused .ProseMirror-gapcursor,
+  .tiptap .ProseMirror-focused .ProseMirror-gapcursor {
+    display: block !important;
   }
   .tiptap .ProseMirror-gapcursor:after {
     content: "";
     display: block;
-    border-top: 2px solid #3b82f6;
-    width: 20px;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 2px;
+    height: 100%;
+    min-height: 20px;
+    background-color: #6366f1; /* indigo-500 */
+    border-radius: 1px;
     animation: ProseMirror-cursor-blink 1.1s steps(2, start) infinite;
   }
   @keyframes ProseMirror-cursor-blink {

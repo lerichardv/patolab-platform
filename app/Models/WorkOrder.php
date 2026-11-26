@@ -56,7 +56,15 @@ class WorkOrder extends Model
             return collect();
         }
 
-        return WorkOrderType::whereIn('id', $ids)->get();
+        static $typesCache = null;
+        if ($typesCache === null) {
+            $typesCache = WorkOrderType::all()->keyBy('id');
+        }
+
+        return collect($ids)
+            ->map(fn ($id) => $typesCache->get($id))
+            ->filter()
+            ->values();
     }
 
     public function getTypeAttribute()

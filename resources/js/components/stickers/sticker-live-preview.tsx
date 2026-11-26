@@ -347,7 +347,9 @@ function ShadowRootHost({ html }: { html: string }) {
         }
 
         if (!shadowRef.current) {
-            shadowRef.current = hostRef.current.attachShadow({ mode: 'open' });
+            shadowRef.current =
+                hostRef.current.shadowRoot ||
+                hostRef.current.attachShadow({ mode: 'open' });
         }
 
         shadowRef.current.innerHTML = html;
@@ -392,6 +394,8 @@ export default function StickerLivePreview({
     if (resolvedType === 'casette') {
         const shortPatient = formatShortPatientName(patientName);
         const cassetteLetter = cutting || 'A';
+        const cleanCutting = cassetteLetter.trim();
+        const cLen = Math.min(Math.max(cleanCutting.length, 1), 4);
 
         stickerHtml = `
 <style>
@@ -433,20 +437,49 @@ export default function StickerLivePreview({
     border-radius: 1px;
 }
 .cutting-col {
-    width: 0.15in;
+    width: 0.14in;
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
+    flex-shrink: 0;
+}
+.cutting-col.len-1 {
+    width: 0.14in;
+}
+.cutting-col.len-1 .cutting-code-letter {
+    font-size: 13pt;
+    letter-spacing: 0;
+}
+.cutting-col.len-2 {
+    width: 0.19in;
+}
+.cutting-col.len-2 .cutting-code-letter {
+    font-size: 10pt;
+    letter-spacing: -0.2px;
+}
+.cutting-col.len-3 {
+    width: 0.23in;
+}
+.cutting-col.len-3 .cutting-code-letter {
+    font-size: 8pt;
+    letter-spacing: -0.3px;
+}
+.cutting-col.len-4 {
+    width: 0.27in;
+}
+.cutting-col.len-4 .cutting-code-letter {
+    font-size: 6.8pt;
+    letter-spacing: -0.35px;
 }
 .cutting-code-letter {
-    font-size: 13pt;
     font-weight: bold;
     line-height: 0.9;
     color: #000000;
     text-align: center;
     text-transform: uppercase;
+    white-space: nowrap;
 }
 .info-col {
     flex: 1;
@@ -471,7 +504,7 @@ export default function StickerLivePreview({
 .specimen-line {
     font-size: 4.8pt;
     font-weight: bold;
-    letter-spacing: 0.1px;
+    letter-spacing: -0.15px;
     color: #000000;
     white-space: nowrap;
     overflow: hidden;
@@ -487,8 +520,8 @@ export default function StickerLivePreview({
 }
 </style>
 <div class="cassette-page">
-    <div class="cutting-col">
-        <span class="cutting-code-letter">${escapeHtml(cassetteLetter.toUpperCase())}</span>
+    <div class="cutting-col len-${cLen}">
+        <span class="cutting-code-letter">${escapeHtml(cleanCutting.toUpperCase())}</span>
     </div>
     <div class="info-col">
         <div class="brand-line">${escapeHtml(lab.toUpperCase())}</div>
@@ -501,6 +534,10 @@ export default function StickerLivePreview({
         const qrUrl = `/s/${encodeURIComponent(sequenceCode)}`;
         const qrSvg = generateQRSvg(qrUrl);
         const [line1, line2] = splitPatientName(patientName);
+        const cleanCutting = cutting ? cutting.trim() : '';
+        const cLen = cleanCutting
+            ? Math.min(Math.max(cleanCutting.length, 1), 4)
+            : 0;
 
         stickerHtml = `
 <style>
@@ -552,6 +589,23 @@ export default function StickerLivePreview({
     text-align: right;
     text-transform: uppercase;
     z-index: 10;
+    white-space: nowrap;
+}
+.cutting-badge.len-1 {
+    font-size: 11.5pt;
+    letter-spacing: 0;
+}
+.cutting-badge.len-2 {
+    font-size: 9pt;
+    letter-spacing: -0.2px;
+}
+.cutting-badge.len-3 {
+    font-size: 7.5pt;
+    letter-spacing: -0.3px;
+}
+.cutting-badge.len-4 {
+    font-size: 6.5pt;
+    letter-spacing: -0.35px;
 }
 .top-block {
     width: 100%;
@@ -564,10 +618,10 @@ export default function StickerLivePreview({
     overflow: hidden;
 }
 .line-lab {
-    font-size: 5.9pt;
+    font-size: 5.7pt;
     font-weight: bold;
     line-height: 1.0;
-    letter-spacing: -0.15px;
+    letter-spacing: -0.2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -575,8 +629,18 @@ export default function StickerLivePreview({
     text-align: left;
     text-transform: uppercase;
 }
-.has-cutting .line-lab {
+.has-cutting .line-lab,
+.has-cutting-1 .line-lab {
     max-width: 0.77in;
+}
+.has-cutting-2 .line-lab {
+    max-width: 0.73in;
+}
+.has-cutting-3 .line-lab {
+    max-width: 0.69in;
+}
+.has-cutting-4 .line-lab {
+    max-width: 0.65in;
 }
 .line-biopsy {
     font-size: 7.2pt;
@@ -659,8 +723,8 @@ export default function StickerLivePreview({
 }
 </style>
 <div class="sticker-page">
-    ${cutting ? `<div class="cutting-badge">${escapeHtml(cutting.toUpperCase())}</div>` : ''}
-    <div class="top-block ${cutting ? 'has-cutting' : ''}">
+    ${cleanCutting ? `<div class="cutting-badge len-${cLen}">${escapeHtml(cleanCutting.toUpperCase())}</div>` : ''}
+    <div class="top-block ${cLen > 0 ? `has-cutting has-cutting-${cLen}` : ''}">
         <div class="line-lab">${escapeHtml(lab.toUpperCase())}</div>
         ${biopsy ? `<div class="line-biopsy">${escapeHtml(biopsy)}</div>` : ''}
         <div class="line-sequence">${escapeHtml(sequenceCode.toUpperCase())}</div>

@@ -43,6 +43,7 @@ use App\Http\Controllers\ReportVerificationController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\SequenceController;
 use App\Http\Controllers\SettingController;
+use App\Http\Controllers\Settings\SpecimenImportController;
 use App\Http\Controllers\SpecimenBalanceController;
 use App\Http\Controllers\SpecimenCategoryController;
 use App\Http\Controllers\SpecimenController;
@@ -136,6 +137,7 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
     Route::resource('user-commission-rules', UserCommissionRuleController::class);
     Route::resource('user-commissions', UserCommissionController::class)->only(['index', 'update', 'destroy']);
     Route::resource('roles', RoleController::class);
+    Route::get('specimens/load-more', [SpecimenController::class, 'loadMore'])->name('specimens.load-more');
     Route::post('specimens/reserve-code', [SpecimenSequenceController::class, 'reserve'])->name('specimens.reserve-code');
     Route::post('specimens/update-order', [SpecimenController::class, 'updateOrder'])->name('specimens.update-order');
     Route::post('specimens/bulk-action', [SpecimenController::class, 'bulkAction'])->name('specimens.bulk-action');
@@ -146,6 +148,7 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
     Route::post('specimens/{specimen}/assign-collaborator', [SpecimenController::class, 'assignCollaborator'])->name('specimens.assign-collaborator');
     Route::post('specimens/{specimen}/unassign-collaborator', [SpecimenController::class, 'unassignCollaborator'])->name('specimens.unassign-collaborator');
     Route::get('my-assignments', [MyAssignmentController::class, 'index'])->name('my-assignments.index');
+    Route::get('my-assignments/load-more', [MyAssignmentController::class, 'loadMore'])->name('my-assignments.load-more');
     Route::post('specimen-groups', [SpecimenGroupController::class, 'store'])->name('specimen-groups.store');
     Route::post('specimen-groups/{group}/add-specimens', [SpecimenGroupController::class, 'addSpecimens'])->name('specimen-groups.add-specimens');
     Route::get('specimen-groups/search', [SpecimenGroupController::class, 'search'])->name('specimen-groups.search');
@@ -298,9 +301,14 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
 
     Route::get('settings/system', [SettingController::class, 'index'])->name('settings.system.index');
     Route::put('settings/system', [SettingController::class, 'update'])->name('settings.system.update');
+    Route::get('settings/system/specimens-import', [SpecimenImportController::class, 'index'])->name('settings.system.specimens-import.index');
+    Route::post('settings/system/specimens-import/upload', [SpecimenImportController::class, 'upload'])->name('settings.system.specimens-import.upload');
+    Route::post('settings/system/specimens-import/chunk', [SpecimenImportController::class, 'processChunk'])->name('settings.system.specimens-import.chunk');
+    Route::delete('settings/system/specimens-import/{token}', [SpecimenImportController::class, 'cleanup'])->name('settings.system.specimens-import.cleanup');
     Route::post('ai-assistant/chat', [AiAssistantController::class, 'chat'])->name('ai-assistant.chat');
 
-    // Stickers PDF Generation
+    // Stickers PDF Generation & Data
+    Route::get('stickers/data', [StickerController::class, 'getStickersData'])->name('stickers.data');
     Route::post('stickers/specimens', [StickerController::class, 'generateSpecimensPdf'])->name('stickers.specimens');
     Route::post('stickers/cuttings', [StickerController::class, 'generateCuttingsPdf'])->name('stickers.cuttings');
 

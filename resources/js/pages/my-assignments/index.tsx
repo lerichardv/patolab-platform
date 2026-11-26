@@ -1,20 +1,11 @@
-import { Head, router, usePage } from '@inertiajs/react';
-import {
-    format,
-    add,
-    startOfWeek,
-    endOfWeek,
-    formatDistanceToNow,
-    isPast,
-} from 'date-fns';
+import { Deferred, Head, router, usePage } from '@inertiajs/react';
+import axios from 'axios';
+import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import {
     ClipboardList,
     Eye,
     Microscope,
-    Calendar,
-    Clock,
-    AlertCircle,
     Filter,
     CalendarClock,
     ChevronDown,
@@ -34,19 +25,20 @@ import {
     Mail,
     Printer,
     QrCode,
+    Scissors,
+    X,
 } from 'lucide-react';
-import { Scissors } from 'lucide-react';
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { toast } from 'sonner';
-import { StickerProgressSheet } from '@/components/stickers';
-import type { StickerType } from '@/components/stickers';
+import { loadMore as loadMoreAssignments } from '@/actions/App/Http/Controllers/MyAssignmentController';
 import { advanceStatus as advanceSpecimenStatus } from '@/actions/App/Http/Controllers/SpecimenController';
 import {
     DateRangePicker,
-    getCookie,
     setCookie,
     getLast2WeeksRange,
 } from '@/components/date-range-picker';
+import { StickerProgressSheet } from '@/components/stickers';
+import type { StickerType } from '@/components/stickers';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -116,6 +108,7 @@ import SendReportSheet from '../specimens/send-report/send-report-sheet';
 import SpecimenBulkCollaboratorSheet from '../specimens/specimen-bulk-collaborator-sheet';
 import SpecimenCollaboratorSheet from '../specimens/specimen-collaborator-sheet';
 import SpecimenViewSheet from '../specimens/specimen-view-sheet';
+import MyAssignmentsSkeleton from './my-assignments-skeleton';
 import SpecimenWorkOrdersSheet from './specimen-work-orders-sheet';
 
 interface Specimen {
@@ -171,16 +164,25 @@ interface Specimen {
     next_status_label?: string | null;
 }
 
+interface PriorityPagination {
+    current_page: number;
+    per_page: number;
+    total: number;
+    has_more: boolean;
+    next_page: number | null;
+}
+
 interface Priority {
     id: number;
     name: string;
     color: string;
     order: number;
+    specimens: Specimen[];
+    pagination?: PriorityPagination;
 }
 
 interface Props {
-    specimens: Specimen[];
-    priorities: Priority[];
+    priorities?: Priority[];
     specimenTypes: any[];
     examinations: any[];
     workOrderTypes: any[];
@@ -191,10 +193,16 @@ interface Props {
     cuttingSlideTypes?: any[];
     filters: {
         status?: string[];
-        specimen_type_id?: string;
-        examination_id?: string;
+        specimen_type_id?: string | string[];
+        examination_id?: string | string[];
         date_from?: string;
         date_to?: string;
+        search?: string | null;
+        cuttings_only?: boolean;
+        cuttings_date_from?: string | null;
+        cuttings_date_to?: string | null;
+        expired_only?: boolean;
+        sort_order?: 'asc' | 'desc';
     };
 }
 
@@ -452,12 +460,14 @@ const AssignmentTableSentinel = ({
     priorityId,
     totalCount,
     visibleCount,
+    isLoading,
     onLoadMore,
     colSpan,
 }: {
     priorityId: number;
     totalCount: number;
     visibleCount: number;
+    isLoading: boolean;
     onLoadMore: (priorityId: number) => void;
     colSpan: number;
 }) => {
@@ -466,7 +476,7 @@ const AssignmentTableSentinel = ({
     useEffect(() => {
         const node = sentinelRef.current;
 
-        if (!node || visibleCount >= totalCount) {
+        if (!node || visibleCount >= totalCount || isLoading) {
             return;
         }
 
@@ -484,24 +494,27 @@ const AssignmentTableSentinel = ({
         return () => {
             observer.unobserve(node);
         };
-    }, [priorityId, totalCount, visibleCount, onLoadMore]);
+    }, [priorityId, totalCount, visibleCount, isLoading, onLoadMore]);
 
     return (
         <TableRow ref={sentinelRef} className="hover:bg-transparent">
             <TableCell colSpan={colSpan} className="p-3">
                 <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground transition-all hover:border-primary/50 hover:bg-primary/10">
                     <div className="flex items-center gap-2 font-medium text-foreground">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                        {isLoading && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                        )}
                         <span>
                             Mostrando {visibleCount} de {totalCount} muestras
                         </span>
                     </div>
                     <button
                         type="button"
+                        disabled={isLoading}
                         onClick={() => onLoadMore(priorityId)}
-                        className="mt-0.5 text-[11px] font-semibold text-primary hover:underline"
+                        className="mt-0.5 text-[11px] font-semibold text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                        Cargar más muestras
+                        {isLoading ? 'Cargando...' : 'Cargar más muestras'}
                     </button>
                 </div>
             </TableCell>
@@ -510,8 +523,7 @@ const AssignmentTableSentinel = ({
 };
 
 export default function MyAssignmentsIndex({
-    specimens,
-    priorities,
+    priorities: initialPriorities,
     specimenTypes,
     examinations,
     workOrderTypes,
@@ -523,6 +535,25 @@ export default function MyAssignmentsIndex({
     filters,
 }: Props) {
     const { props } = usePage() as any;
+    const [priorities, setPriorities] = useState<Priority[]>(
+        () => initialPriorities || [],
+    );
+    const [loadingMoreByPriority, setLoadingMoreByPriority] = useState<
+        Record<number, boolean>
+    >({});
+    const loadingMoreIdsRef = useRef<Set<number>>(new Set());
+
+    useEffect(() => {
+        if (initialPriorities) {
+            setPriorities(initialPriorities);
+        }
+    }, [initialPriorities]);
+
+    const allLoadedSpecimens = useMemo(
+        () => priorities.flatMap((p) => p.specimens || []),
+        [priorities],
+    );
+
     const [selectedSpecimen, setSelectedSpecimen] = useState<Specimen | null>(
         null,
     );
@@ -561,7 +592,7 @@ export default function MyAssignmentsIndex({
 
     useEffect(() => {
         if (selectedSpecimenForWorkOrdersList) {
-            const updated = specimens.find(
+            const updated = allLoadedSpecimens.find(
                 (s) => s.id === selectedSpecimenForWorkOrdersList.id,
             );
 
@@ -571,7 +602,7 @@ export default function MyAssignmentsIndex({
         }
 
         if (specimenForCuttings) {
-            const updated = specimens.find(
+            const updated = allLoadedSpecimens.find(
                 (s) => s.id === specimenForCuttings.id,
             );
 
@@ -579,14 +610,14 @@ export default function MyAssignmentsIndex({
                 setSpecimenForCuttings(updated);
             }
         }
-    }, [specimens]);
+    }, [allLoadedSpecimens]);
 
     const [isSelectionMode, setIsSelectionMode] = useState(false);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
     const selectedSpecimens = useMemo(() => {
-        return specimens.filter((s) => selectedIds.includes(s.id));
-    }, [specimens, selectedIds]);
+        return allLoadedSpecimens.filter((s) => selectedIds.includes(s.id));
+    }, [allLoadedSpecimens, selectedIds]);
 
     const toggleSelectSpecimen = (id: number) => {
         setSelectedIds((prev) =>
@@ -644,6 +675,7 @@ export default function MyAssignmentsIndex({
     const handleReload = () => {
         setIsReloading(true);
         router.reload({
+            only: ['priorities'],
             onSuccess: () => {
                 toast.success('Asignaciones actualizadas desde el servidor');
             },
@@ -670,33 +702,24 @@ export default function MyAssignmentsIndex({
             to: filters.date_to || '',
         }),
     );
-    const [searchQuery, setSearchQuery] = useState('');
-    const [showCuttingsOnly, setShowCuttingsOnly] = useState(false);
+    const [searchQuery, setSearchQuery] = useState(() => filters.search || '');
+    const [showCuttingsOnly, setShowCuttingsOnly] = useState<boolean>(() =>
+        Boolean(filters.cuttings_only),
+    );
     const [cuttingsDateRange, setCuttingsDateRange] = useState<{
         from: string;
         to: string;
-    }>({
-        from: '',
-        to: '',
-    });
-    const [showExpiredOnly, setShowExpiredOnly] = useState(false);
+    }>(() => ({
+        from: filters.cuttings_date_from || '',
+        to: filters.cuttings_date_to || '',
+    }));
+    const [showExpiredOnly, setShowExpiredOnly] = useState<boolean>(() =>
+        Boolean(filters.expired_only),
+    );
     const [dueDateSortOrder, setDueDateSortOrder] = useState<'asc' | 'desc'>(
-        'desc',
-    );
-    const [visibleCounts, setVisibleCounts] = useState<Record<number, number>>(
-        {},
+        () => (filters.sort_order === 'asc' ? 'asc' : 'desc'),
     );
 
-    const handleLoadMore = (priorityId: number) => {
-        setVisibleCounts((prev) => {
-            const current = prev[priorityId] || 20;
-
-            return {
-                ...prev,
-                [priorityId]: current + 20,
-            };
-        });
-    };
     const parseInitialIds = (rawFilter: any, allItems: any[]): string[] => {
         if (
             rawFilter === 'none' ||
@@ -746,6 +769,214 @@ export default function MyAssignmentsIndex({
             return typeId && selectedSpecimenTypeIds.includes(typeId);
         });
     }, [examinations, selectedSpecimenTypeIds, specimenTypes.length]);
+
+    const buildServerParams = useCallback(
+        (overrides: Record<string, any> = {}) => {
+            const typeParam =
+                selectedSpecimenTypeIds.length === specimenTypes.length
+                    ? 'all'
+                    : selectedSpecimenTypeIds.length === 0
+                      ? 'none'
+                      : selectedSpecimenTypeIds;
+
+            const examParam =
+                selectedExaminationIds.length === examinations.length
+                    ? 'all'
+                    : selectedExaminationIds.length === 0
+                      ? 'none'
+                      : selectedExaminationIds;
+
+            const trimmedSearch = searchQuery.trim();
+            const searchParam =
+                trimmedSearch.length >= 4 ? trimmedSearch : undefined;
+
+            const baseParams: Record<string, any> = {
+                status: selectedStatuses,
+                specimen_type_id: typeParam,
+                examination_id: examParam,
+                date_from: dateRange.from,
+                date_to: dateRange.to,
+                cuttings_only: showCuttingsOnly ? 1 : 0,
+                cuttings_date_from: cuttingsDateRange.from || undefined,
+                cuttings_date_to: cuttingsDateRange.to || undefined,
+                expired_only: showExpiredOnly ? 1 : 0,
+                sort_order: dueDateSortOrder,
+                ...(searchParam ? { search: searchParam } : {}),
+            };
+
+            const merged = { ...baseParams, ...overrides };
+
+            if (merged.search === undefined || merged.search === '') {
+                delete merged.search;
+            }
+
+            if (!merged.cuttings_only) {
+                delete merged.cuttings_date_from;
+                delete merged.cuttings_date_to;
+            }
+
+            return merged;
+        },
+        [
+            selectedSpecimenTypeIds,
+            specimenTypes.length,
+            selectedExaminationIds,
+            examinations.length,
+            searchQuery,
+            selectedStatuses,
+            dateRange.from,
+            dateRange.to,
+            showCuttingsOnly,
+            cuttingsDateRange.from,
+            cuttingsDateRange.to,
+            showExpiredOnly,
+            dueDateSortOrder,
+        ],
+    );
+
+    const applyServerFilters = useCallback(
+        (overrides: Record<string, any> = {}) => {
+            router.get('/my-assignments', buildServerParams(overrides), {
+                preserveState: true,
+                replace: true,
+                only: ['priorities', 'filters'],
+            });
+        },
+        [buildServerParams],
+    );
+
+    const applyServerFiltersRef = useRef(applyServerFilters);
+    useEffect(() => {
+        applyServerFiltersRef.current = applyServerFilters;
+    }, [applyServerFilters]);
+
+    const activeServerSearchRef = useRef<string>(
+        filters.search && filters.search.trim().length >= 4
+            ? filters.search.trim()
+            : '',
+    );
+
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const flushSearchNow = useCallback((value: string) => {
+        if (searchTimeoutRef.current) {
+            clearTimeout(searchTimeoutRef.current);
+            searchTimeoutRef.current = null;
+        }
+
+        const trimmed = value.trim();
+
+        if (trimmed.length >= 4) {
+            if (trimmed !== activeServerSearchRef.current) {
+                activeServerSearchRef.current = trimmed;
+                applyServerFiltersRef.current({ search: trimmed });
+            }
+        } else if (activeServerSearchRef.current !== '') {
+            activeServerSearchRef.current = '';
+            applyServerFiltersRef.current({ search: undefined });
+        }
+    }, []);
+
+    useEffect(() => {
+        const trimmed = searchQuery.trim();
+
+        if (trimmed.length >= 4) {
+            if (trimmed !== activeServerSearchRef.current) {
+                if (searchTimeoutRef.current) {
+                    clearTimeout(searchTimeoutRef.current);
+                }
+
+                searchTimeoutRef.current = setTimeout(() => {
+                    activeServerSearchRef.current = trimmed;
+                    applyServerFiltersRef.current({ search: trimmed });
+                }, 350);
+            }
+        } else {
+            if (searchTimeoutRef.current) {
+                clearTimeout(searchTimeoutRef.current);
+                searchTimeoutRef.current = null;
+            }
+
+            if (activeServerSearchRef.current !== '') {
+                activeServerSearchRef.current = '';
+                applyServerFiltersRef.current({ search: undefined });
+            }
+        }
+
+        return () => {
+            if (searchTimeoutRef.current) {
+                clearTimeout(searchTimeoutRef.current);
+                searchTimeoutRef.current = null;
+            }
+        };
+    }, [searchQuery]);
+
+    const handleLoadMore = useCallback(
+        async (priorityId: number) => {
+            const targetPriority = priorities.find((p) => p.id === priorityId);
+            const pagination = targetPriority?.pagination;
+
+            if (
+                !pagination?.has_more ||
+                !pagination.next_page ||
+                loadingMoreIdsRef.current.has(priorityId)
+            ) {
+                return;
+            }
+
+            loadingMoreIdsRef.current.add(priorityId);
+            setLoadingMoreByPriority((prev) => ({
+                ...prev,
+                [priorityId]: true,
+            }));
+
+            try {
+                const response = await axios.get(loadMoreAssignments.url(), {
+                    params: {
+                        ...buildServerParams(),
+                        priority_id: priorityId,
+                        page: pagination.next_page,
+                        per_page: pagination.per_page || 20,
+                    },
+                });
+
+                const incomingSpecimens: Specimen[] =
+                    response.data?.specimens || [];
+                const nextPagination = response.data?.pagination;
+
+                setPriorities((prev) =>
+                    prev.map((p) => {
+                        if (p.id !== priorityId) {
+                            return p;
+                        }
+
+                        const existingIds = new Set(
+                            (p.specimens || []).map((s) => s.id),
+                        );
+                        const appended = incomingSpecimens.filter(
+                            (s) => !existingIds.has(s.id),
+                        );
+
+                        return {
+                            ...p,
+                            specimens: [...(p.specimens || []), ...appended],
+                            pagination: nextPagination || p.pagination,
+                        };
+                    }),
+                );
+            } catch (error) {
+                console.error('Error loading more assignments:', error);
+                toast.error('Error al cargar más muestras');
+            } finally {
+                loadingMoreIdsRef.current.delete(priorityId);
+                setLoadingMoreByPriority((prev) => ({
+                    ...prev,
+                    [priorityId]: false,
+                }));
+            }
+        },
+        [priorities, buildServerParams],
+    );
 
     const handleSpecimenTypeSelectionChange = (nextTypeIds: string[]) => {
         setSelectedSpecimenTypeIds(nextTypeIds);
@@ -807,29 +1038,14 @@ export default function MyAssignmentsIndex({
                   ? 'none'
                   : nextExamIds;
 
-        router.get(
-            '/my-assignments',
-            {
-                ...filters,
-                specimen_type_id: typeParam,
-                examination_id: examParam,
-            },
-            {
-                preserveState: true,
-                replace: true,
-            },
-        );
+        applyServerFilters({
+            specimen_type_id: typeParam,
+            examination_id: examParam,
+        });
     };
 
     const handleExaminationSelectionChange = (nextExamIds: string[]) => {
         setSelectedExaminationIds(nextExamIds);
-
-        const typeParam =
-            selectedSpecimenTypeIds.length === specimenTypes.length
-                ? 'all'
-                : selectedSpecimenTypeIds.length === 0
-                  ? 'none'
-                  : selectedSpecimenTypeIds;
 
         const examParam =
             nextExamIds.length === examinations.length
@@ -838,139 +1054,14 @@ export default function MyAssignmentsIndex({
                   ? 'none'
                   : nextExamIds;
 
-        router.get(
-            '/my-assignments',
-            {
-                ...filters,
-                specimen_type_id: typeParam,
-                examination_id: examParam,
-            },
-            {
-                preserveState: true,
-                replace: true,
-            },
-        );
+        applyServerFilters({
+            examination_id: examParam,
+        });
     };
 
-    // Filter specimens client-side
-    const filteredSpecimens = useMemo(() => {
-        const searchLower = searchQuery.trim().toLowerCase();
-
-        return specimens.filter((specimen) => {
-            const matchesStatus = selectedStatuses.includes(specimen.status);
-
-            const specDateStr = format(
-                new Date(specimen.created_at),
-                'yyyy-MM-dd',
-            );
-            const matchesDate =
-                (!dateRange.from || specDateStr >= dateRange.from) &&
-                (!dateRange.to || specDateStr <= dateRange.to);
-
-            const invoice = specimen.group?.invoice
-                ? specimen.group.invoice
-                : specimen.invoice_relation;
-
-            const matchesSearch =
-                !searchLower ||
-                (specimen.sequence_code &&
-                    specimen.sequence_code
-                        .toLowerCase()
-                        .includes(searchLower)) ||
-                specimen.id.toString().includes(searchLower) ||
-                (specimen.customer_relation?.name &&
-                    specimen.customer_relation.name
-                        .toLowerCase()
-                        .includes(searchLower)) ||
-                (specimen.customer_relation?.id_number &&
-                    specimen.customer_relation.id_number
-                        .toLowerCase()
-                        .includes(searchLower)) ||
-                (invoice?.full_invoice_number &&
-                    invoice.full_invoice_number
-                        .toLowerCase()
-                        .includes(searchLower)) ||
-                (invoice?.invoice_number &&
-                    invoice.invoice_number.toLowerCase().includes(searchLower));
-
-            const specimenTypeId = specimen.specimen_type || specimen.type?.id;
-            const matchesSpecimenType =
-                selectedSpecimenTypeIds.length === specimenTypes.length ||
-                (specimenTypeId &&
-                    selectedSpecimenTypeIds.includes(
-                        specimenTypeId.toString(),
-                    ));
-
-            const allExams = getSpecimenExaminations(specimen);
-            const matchesExamination =
-                selectedExaminationIds.length === examinations.length ||
-                (allExams.length > 0 &&
-                    allExams.some(
-                        (e) =>
-                            e.id &&
-                            selectedExaminationIds.includes(e.id.toString()),
-                    ));
-
-            const matchesCuttings =
-                !showCuttingsOnly ||
-                (!!specimen.cuttings &&
-                    specimen.cuttings.length > 0 &&
-                    ((!cuttingsDateRange.from && !cuttingsDateRange.to) ||
-                        specimen.cuttings.some((cutting) => {
-                            if (!cutting.created_at) {
-                                return false;
-                            }
-
-                            const cuttingDateStr = format(
-                                new Date(cutting.created_at),
-                                'yyyy-MM-dd',
-                            );
-
-                            return (
-                                (!cuttingsDateRange.from ||
-                                    cuttingDateStr >= cuttingsDateRange.from) &&
-                                (!cuttingsDateRange.to ||
-                                    cuttingDateStr <= cuttingsDateRange.to)
-                            );
-                        })));
-
-            const dueInfo = getDueDateInfo(specimen);
-            const isExpired = !!(
-                dueInfo &&
-                dueInfo.isExpired &&
-                !['finalized', 'delivered', 'cancelled'].includes(
-                    specimen.status,
-                )
-            );
-            const matchesExpired = !showExpiredOnly || isExpired;
-
-            return (
-                matchesStatus &&
-                matchesDate &&
-                matchesSearch &&
-                matchesSpecimenType &&
-                matchesExamination &&
-                matchesCuttings &&
-                matchesExpired
-            );
-        });
-    }, [
-        specimens,
-        selectedStatuses,
-        dateRange,
-        searchQuery,
-        selectedSpecimenTypeIds,
-        selectedExaminationIds,
-        specimenTypes.length,
-        examinations.length,
-        showCuttingsOnly,
-        cuttingsDateRange,
-        showExpiredOnly,
-    ]);
-
     const visibleSpecimenIds = useMemo(() => {
-        return filteredSpecimens.map((s) => s.id);
-    }, [filteredSpecimens]);
+        return allLoadedSpecimens.map((s) => s.id);
+    }, [allLoadedSpecimens]);
 
     const isAllVisibleSelected = useMemo(() => {
         if (visibleSpecimenIds.length === 0) {
@@ -991,38 +1082,6 @@ export default function MyAssignmentsIndex({
             );
         }
     };
-
-    // Group and sort filtered specimens by priority and due date desc
-    const groupedSpecimens = useMemo(() => {
-        const groups: Record<number, Specimen[]> = {};
-
-        // Initialize groups
-        priorities.forEach((p) => {
-            groups[p.id] = [];
-        });
-
-        // Distribute filtered specimens
-        filteredSpecimens.forEach((specimen) => {
-            if (groups[specimen.priority_id]) {
-                groups[specimen.priority_id].push(specimen);
-            }
-        });
-
-        // Sort specimens within each priority by due date
-        Object.keys(groups).forEach((key) => {
-            const numericKey = parseInt(key);
-            groups[numericKey].sort((a, b) => {
-                const dateA = getDueDate(a).getTime();
-                const dateB = getDueDate(b).getTime();
-
-                return dueDateSortOrder === 'asc'
-                    ? dateA - dateB
-                    : dateB - dateA;
-            });
-        });
-
-        return groups;
-    }, [filteredSpecimens, priorities, dueDateSortOrder]);
 
     useEffect(() => {
         if (filters.status) {
@@ -1047,21 +1106,33 @@ export default function MyAssignmentsIndex({
                 parseInitialIds(filters.examination_id, examinations),
             );
         }
-    }, [filters, specimenTypes, examinations]);
 
-    useEffect(() => {
-        setVisibleCounts({});
-    }, [
-        searchQuery,
-        selectedStatuses,
-        dateRange,
-        selectedSpecimenTypeIds,
-        selectedExaminationIds,
-        showCuttingsOnly,
-        cuttingsDateRange,
-        showExpiredOnly,
-        dueDateSortOrder,
-    ]);
+        if (filters.cuttings_only !== undefined) {
+            setShowCuttingsOnly(Boolean(filters.cuttings_only));
+        }
+
+        if (
+            filters.cuttings_date_from !== undefined ||
+            filters.cuttings_date_to !== undefined
+        ) {
+            setCuttingsDateRange({
+                from: filters.cuttings_date_from || '',
+                to: filters.cuttings_date_to || '',
+            });
+        }
+
+        if (filters.expired_only !== undefined) {
+            setShowExpiredOnly(Boolean(filters.expired_only));
+        }
+
+        if (filters.sort_order !== undefined) {
+            setDueDateSortOrder(filters.sort_order === 'asc' ? 'asc' : 'desc');
+        }
+
+        const serverSearch = (filters.search || '').trim();
+        activeServerSearchRef.current =
+            serverSearch.length >= 4 ? serverSearch : '';
+    }, [filters, specimenTypes, examinations]);
 
     const handleViewSpecimen = (specimen: Specimen) => {
         setSelectedSpecimen(specimen);
@@ -1131,17 +1202,9 @@ export default function MyAssignmentsIndex({
                                                     );
                                                 }
 
-                                                router.get(
-                                                    '/my-assignments',
-                                                    {
-                                                        ...filters,
-                                                        status: nextStatuses,
-                                                    },
-                                                    {
-                                                        preserveState: true,
-                                                        replace: true,
-                                                    },
-                                                );
+                                                applyServerFilters({
+                                                    status: nextStatuses,
+                                                });
                                             }}
                                             className="cursor-pointer font-medium transition-colors hover:text-primary"
                                         >
@@ -1192,17 +1255,9 @@ export default function MyAssignmentsIndex({
                                                             );
                                                         }
 
-                                                        router.get(
-                                                            '/my-assignments',
-                                                            {
-                                                                ...filters,
-                                                                status: nextStatuses,
-                                                            },
-                                                            {
-                                                                preserveState: true,
-                                                                replace: true,
-                                                            },
-                                                        );
+                                                        applyServerFilters({
+                                                            status: nextStatuses,
+                                                        });
                                                     }}
                                                 >
                                                     <Checkbox
@@ -1225,18 +1280,10 @@ export default function MyAssignmentsIndex({
                             value={dateRange}
                             onChange={(range) => {
                                 setDateRange(range);
-                                router.get(
-                                    '/my-assignments',
-                                    {
-                                        ...filters,
-                                        date_from: range.from,
-                                        date_to: range.to,
-                                    },
-                                    {
-                                        preserveState: true,
-                                        replace: true,
-                                    },
-                                );
+                                applyServerFilters({
+                                    date_from: range.from,
+                                    date_to: range.to,
+                                });
                             }}
                         />
 
@@ -1267,6 +1314,13 @@ export default function MyAssignmentsIndex({
                                     );
                                 }
 
+                                activeServerSearchRef.current = '';
+                                setSearchQuery('');
+                                setShowCuttingsOnly(false);
+                                setCuttingsDateRange({ from: '', to: '' });
+                                setShowExpiredOnly(false);
+                                setDueDateSortOrder('desc');
+
                                 router.get(
                                     '/my-assignments',
                                     {},
@@ -1296,17 +1350,43 @@ export default function MyAssignmentsIndex({
                 </div>
 
                 {/* Second Row: Buscador + Specimen Type Filter + Examination Filter */}
-                <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-start">
                     {/* Buscador */}
-                    <div className="relative w-full shrink-0 sm:w-72">
-                        <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                            type="text"
-                            placeholder="Buscar por código, cliente o RTN..."
-                            className="h-10 w-full bg-card pl-9"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                        />
+                    <div className="flex w-full shrink-0 flex-col gap-1 sm:w-72">
+                        <div className="relative w-full">
+                            <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                type="text"
+                                placeholder="Buscar por código, cliente o RTN..."
+                                className="h-10 w-full bg-card pr-9 pl-9"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        flushSearchNow(searchQuery);
+                                    }
+                                }}
+                            />
+                            {searchQuery && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSearchQuery('');
+                                        flushSearchNow('');
+                                    }}
+                                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+                                    title="Limpiar búsqueda"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+                        {searchQuery.trim().length > 0 &&
+                            searchQuery.trim().length < 4 && (
+                                <p className="text-xs text-muted-foreground">
+                                    Ingrese al menos 4 caracteres para buscar
+                                </p>
+                            )}
                     </div>
 
                     {/* Filtro de Tipo de Muestra (Popover Múltiple) */}
@@ -1515,7 +1595,17 @@ export default function MyAssignmentsIndex({
                     <div
                         className="flex h-10 cursor-pointer items-center gap-2 rounded-md border bg-card px-3 shadow-xs transition-colors select-none hover:bg-accent/45"
                         onClick={() => {
-                            setShowCuttingsOnly((prev) => !prev);
+                            const next = !showCuttingsOnly;
+                            setShowCuttingsOnly(next);
+                            applyServerFilters({
+                                cuttings_only: next ? 1 : 0,
+                                cuttings_date_from: next
+                                    ? cuttingsDateRange.from || undefined
+                                    : undefined,
+                                cuttings_date_to: next
+                                    ? cuttingsDateRange.to || undefined
+                                    : undefined,
+                            });
                         }}
                     >
                         <span className="min-w-[100px] text-sm font-medium">
@@ -1525,6 +1615,15 @@ export default function MyAssignmentsIndex({
                             checked={showCuttingsOnly}
                             onCheckedChange={(checked) => {
                                 setShowCuttingsOnly(checked);
+                                applyServerFilters({
+                                    cuttings_only: checked ? 1 : 0,
+                                    cuttings_date_from: checked
+                                        ? cuttingsDateRange.from || undefined
+                                        : undefined,
+                                    cuttings_date_to: checked
+                                        ? cuttingsDateRange.to || undefined
+                                        : undefined,
+                                });
                             }}
                             onClick={(e) => e.stopPropagation()}
                         />
@@ -1537,6 +1636,11 @@ export default function MyAssignmentsIndex({
                             value={cuttingsDateRange}
                             onChange={(range) => {
                                 setCuttingsDateRange(range);
+                                applyServerFilters({
+                                    cuttings_only: 1,
+                                    cuttings_date_from: range.from || undefined,
+                                    cuttings_date_to: range.to || undefined,
+                                });
                             }}
                         />
                     )}
@@ -1547,7 +1651,9 @@ export default function MyAssignmentsIndex({
                     <div
                         className="flex h-10 w-fit shrink-0 cursor-pointer items-center gap-2 rounded-md border bg-card px-3 shadow-xs transition-colors select-none hover:bg-accent/45"
                         onClick={() => {
-                            setShowExpiredOnly((prev) => !prev);
+                            const next = !showExpiredOnly;
+                            setShowExpiredOnly(next);
+                            applyServerFilters({ expired_only: next ? 1 : 0 });
                         }}
                     >
                         <span className="text-sm font-medium">
@@ -1557,6 +1663,9 @@ export default function MyAssignmentsIndex({
                             checked={showExpiredOnly}
                             onCheckedChange={(checked) => {
                                 setShowExpiredOnly(checked);
+                                applyServerFilters({
+                                    expired_only: checked ? 1 : 0,
+                                });
                             }}
                             onClick={(e) => e.stopPropagation()}
                         />
@@ -1566,9 +1675,10 @@ export default function MyAssignmentsIndex({
                     <div
                         className="flex h-10 w-fit shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border bg-card px-3 shadow-xs transition-colors select-none hover:bg-accent/45"
                         onClick={() => {
-                            setDueDateSortOrder((prev) =>
-                                prev === 'asc' ? 'desc' : 'asc',
-                            );
+                            const next =
+                                dueDateSortOrder === 'asc' ? 'desc' : 'asc';
+                            setDueDateSortOrder(next);
+                            applyServerFilters({ sort_order: next });
                         }}
                     >
                         <span className="text-sm font-medium">
@@ -1737,985 +1847,989 @@ export default function MyAssignmentsIndex({
                     )}
                 </div>
 
-                <div className="flex flex-col gap-8">
-                    {priorities.map((priority) => {
-                        const list = groupedSpecimens[priority.id] || [];
-                        const totalSpecimens = list.length;
-                        const isPaginated = totalSpecimens > 20;
-                        const visibleLimit = isPaginated
-                            ? visibleCounts[priority.id] || 20
-                            : totalSpecimens;
-                        const visibleList = isPaginated
-                            ? list.slice(0, visibleLimit)
-                            : list;
-                        const priorityColor = priority.color || '#cbd5e1';
-                        const tableBg = `${priorityColor}05`; // subtle ~2% opacity
-                        const tableBorder = `${priorityColor}15`; // subtle border
+                <Deferred
+                    data="priorities"
+                    fallback={<MyAssignmentsSkeleton />}
+                >
+                    <div className="flex flex-col gap-8">
+                        {priorities.map((priority) => {
+                            const list = priority.specimens || [];
+                            const loadedCount = list.length;
+                            const totalSpecimens =
+                                priority.pagination?.total ?? loadedCount;
+                            const hasMore = Boolean(
+                                priority.pagination?.has_more &&
+                                loadedCount < totalSpecimens,
+                            );
+                            const visibleList = list;
+                            const priorityColor = priority.color || '#cbd5e1';
+                            const tableBg = `${priorityColor}05`; // subtle ~2% opacity
+                            const tableBorder = `${priorityColor}15`; // subtle border
 
-                        return (
-                            <div
-                                key={priority.id}
-                                className="flex flex-col gap-3"
-                            >
-                                {/* Priority Section Header */}
-                                <div className="flex items-center gap-2 px-1">
-                                    <div
-                                        className="h-3 w-3 rounded-full shadow-sm"
-                                        style={{
-                                            backgroundColor: priorityColor,
-                                        }}
-                                    />
-                                    <h2 className="text-md font-bold tracking-tight">
-                                        {priority.name}
-                                    </h2>
-                                    <Badge
-                                        variant="secondary"
-                                        className="ml-2 rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs font-semibold"
-                                    >
-                                        {list.length}{' '}
-                                        {list.length === 1
-                                            ? 'muestra'
-                                            : 'muestras'}
-                                    </Badge>
-                                </div>
+                            return (
+                                <div
+                                    key={priority.id}
+                                    className="flex flex-col gap-3"
+                                >
+                                    {/* Priority Section Header */}
+                                    <div className="flex items-center gap-2 px-1">
+                                        <div
+                                            className="h-3 w-3 rounded-full shadow-sm"
+                                            style={{
+                                                backgroundColor: priorityColor,
+                                            }}
+                                        />
+                                        <h2 className="text-md font-bold tracking-tight">
+                                            {priority.name}
+                                        </h2>
+                                        <Badge
+                                            variant="secondary"
+                                            className="ml-2 rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs font-semibold"
+                                        >
+                                            {totalSpecimens}{' '}
+                                            {totalSpecimens === 1
+                                                ? 'muestra'
+                                                : 'muestras'}
+                                        </Badge>
+                                    </div>
 
-                                {/* Table Wrapper with standard styling */}
-                                <div className="overflow-hidden rounded-md border bg-card">
-                                    <div className="w-full overflow-x-auto">
-                                        <Table>
-                                            <TableHeader>
-                                                <TableRow>
-                                                    {isSelectionMode && (
-                                                        <TableHead className="w-[50px] text-center">
-                                                            <Checkbox
-                                                                checked={
-                                                                    list.length >
-                                                                        0 &&
-                                                                    list.every(
-                                                                        (s) =>
-                                                                            selectedIds.includes(
-                                                                                s.id,
-                                                                            ),
-                                                                    )
-                                                                }
-                                                                onCheckedChange={(
-                                                                    checked,
-                                                                ) => {
-                                                                    const listIds =
-                                                                        list.map(
+                                    {/* Table Wrapper with standard styling */}
+                                    <div className="overflow-hidden rounded-md border bg-card">
+                                        <div className="w-full overflow-x-auto">
+                                            <Table>
+                                                <TableHeader>
+                                                    <TableRow>
+                                                        {isSelectionMode && (
+                                                            <TableHead className="w-[50px] text-center">
+                                                                <Checkbox
+                                                                    checked={
+                                                                        list.length >
+                                                                            0 &&
+                                                                        list.every(
                                                                             (
                                                                                 s,
                                                                             ) =>
-                                                                                s.id,
-                                                                        );
-
-                                                                    if (
-                                                                        checked
-                                                                    ) {
-                                                                        setSelectedIds(
-                                                                            (
-                                                                                prev,
-                                                                            ) => [
-                                                                                ...prev,
-                                                                                ...listIds.filter(
-                                                                                    (
-                                                                                        id,
-                                                                                    ) =>
-                                                                                        !prev.includes(
-                                                                                            id,
-                                                                                        ),
+                                                                                selectedIds.includes(
+                                                                                    s.id,
                                                                                 ),
-                                                                            ],
-                                                                        );
-                                                                    } else {
-                                                                        setSelectedIds(
-                                                                            (
-                                                                                prev,
-                                                                            ) =>
-                                                                                prev.filter(
-                                                                                    (
-                                                                                        id,
-                                                                                    ) =>
-                                                                                        !listIds.includes(
-                                                                                            id,
-                                                                                        ),
-                                                                                ),
-                                                                        );
+                                                                        )
                                                                     }
-                                                                }}
-                                                            />
-                                                        </TableHead>
-                                                    )}
-                                                    <TableHead className="w-[170px] min-w-[170px] font-semibold">
-                                                        Muestra
-                                                    </TableHead>
-                                                    <TableHead className="w-[95px] min-w-[75px] text-center font-semibold">
-                                                        Entrega
-                                                    </TableHead>
-                                                    <TableHead className="min-w-[180px] font-semibold">
-                                                        Paciente
-                                                    </TableHead>
-                                                    <TableHead className="min-w-[180px] font-semibold">
-                                                        Muestra / Análisis
-                                                    </TableHead>
-                                                    <TableHead className="min-w-[120px] font-semibold">
-                                                        Estado
-                                                    </TableHead>
-                                                    <TableHead className="min-w-[160px] font-semibold">
-                                                        Cortes
-                                                    </TableHead>
-                                                    <TableHead className="min-w-[160px] font-semibold">
-                                                        Estado de Cortes
-                                                    </TableHead>
-                                                    <TableHead className="sticky right-0 z-10 w-[100px] min-w-[100px] border-l border-border bg-card text-right font-semibold">
-                                                        Acciones
-                                                    </TableHead>
-                                                </TableRow>
-                                            </TableHeader>
-                                            <TableBody>
-                                                {visibleList.length > 0 ? (
-                                                    visibleList.map(
-                                                        (specimen) => {
-                                                            const dueDate =
-                                                                getDueDate(
-                                                                    specimen,
-                                                                );
-                                                            const statusName =
-                                                                STATUS_LABELS[
-                                                                    specimen
-                                                                        .status
-                                                                ] ||
-                                                                specimen.status;
-
-                                                            return (
-                                                                <TableRow
-                                                                    key={
-                                                                        specimen.id
-                                                                    }
-                                                                    className={cn(
-                                                                        'group cursor-pointer border-border/40 transition-colors hover:bg-muted/30',
-                                                                        selectedIds.includes(
-                                                                            specimen.id,
-                                                                        ) &&
-                                                                            'border-primary/20 bg-primary/[0.04] hover:bg-primary/[0.06]',
-                                                                    )}
-                                                                    onClick={(
-                                                                        e,
+                                                                    onCheckedChange={(
+                                                                        checked,
                                                                     ) => {
-                                                                        if (
-                                                                            isSelectionMode
-                                                                        ) {
-                                                                            e.stopPropagation();
-                                                                            toggleSelectSpecimen(
-                                                                                specimen.id,
+                                                                        const listIds =
+                                                                            list.map(
+                                                                                (
+                                                                                    s,
+                                                                                ) =>
+                                                                                    s.id,
                                                                             );
-                                                                        } else if (
-                                                                            hasReportEditorPermission &&
-                                                                            (specimen
-                                                                                .type
-                                                                                ?.requires_report ??
-                                                                                true)
+
+                                                                        if (
+                                                                            checked
                                                                         ) {
-                                                                            router.get(
-                                                                                `/specimens/${specimen.sequence_code || specimen.id}/report-editor`,
+                                                                            setSelectedIds(
+                                                                                (
+                                                                                    prev,
+                                                                                ) => [
+                                                                                    ...prev,
+                                                                                    ...listIds.filter(
+                                                                                        (
+                                                                                            id,
+                                                                                        ) =>
+                                                                                            !prev.includes(
+                                                                                                id,
+                                                                                            ),
+                                                                                    ),
+                                                                                ],
+                                                                            );
+                                                                        } else {
+                                                                            setSelectedIds(
+                                                                                (
+                                                                                    prev,
+                                                                                ) =>
+                                                                                    prev.filter(
+                                                                                        (
+                                                                                            id,
+                                                                                        ) =>
+                                                                                            !listIds.includes(
+                                                                                                id,
+                                                                                            ),
+                                                                                    ),
                                                                             );
                                                                         }
                                                                     }}
-                                                                >
-                                                                    {isSelectionMode && (
+                                                                />
+                                                            </TableHead>
+                                                        )}
+                                                        <TableHead className="w-[170px] min-w-[170px] font-semibold">
+                                                            Muestra
+                                                        </TableHead>
+                                                        <TableHead className="w-[95px] min-w-[75px] text-center font-semibold">
+                                                            Entrega
+                                                        </TableHead>
+                                                        <TableHead className="min-w-[180px] font-semibold">
+                                                            Paciente
+                                                        </TableHead>
+                                                        <TableHead className="min-w-[180px] font-semibold">
+                                                            Muestra / Análisis
+                                                        </TableHead>
+                                                        <TableHead className="min-w-[120px] font-semibold">
+                                                            Estado
+                                                        </TableHead>
+                                                        <TableHead className="min-w-[160px] font-semibold">
+                                                            Cortes
+                                                        </TableHead>
+                                                        <TableHead className="min-w-[160px] font-semibold">
+                                                            Estado de Cortes
+                                                        </TableHead>
+                                                        <TableHead className="sticky right-0 z-10 w-[100px] min-w-[100px] border-l border-border bg-card text-right font-semibold">
+                                                            Acciones
+                                                        </TableHead>
+                                                    </TableRow>
+                                                </TableHeader>
+                                                <TableBody>
+                                                    {visibleList.length > 0 ? (
+                                                        visibleList.map(
+                                                            (specimen) => {
+                                                                const dueDate =
+                                                                    getDueDate(
+                                                                        specimen,
+                                                                    );
+                                                                const statusName =
+                                                                    STATUS_LABELS[
+                                                                        specimen
+                                                                            .status
+                                                                    ] ||
+                                                                    specimen.status;
+
+                                                                return (
+                                                                    <TableRow
+                                                                        key={
+                                                                            specimen.id
+                                                                        }
+                                                                        className={cn(
+                                                                            'group cursor-pointer border-border/40 transition-colors hover:bg-muted/30',
+                                                                            selectedIds.includes(
+                                                                                specimen.id,
+                                                                            ) &&
+                                                                                'border-primary/20 bg-primary/[0.04] hover:bg-primary/[0.06]',
+                                                                        )}
+                                                                        onClick={(
+                                                                            e,
+                                                                        ) => {
+                                                                            if (
+                                                                                isSelectionMode
+                                                                            ) {
+                                                                                e.stopPropagation();
+                                                                                toggleSelectSpecimen(
+                                                                                    specimen.id,
+                                                                                );
+                                                                            } else if (
+                                                                                hasReportEditorPermission &&
+                                                                                (specimen
+                                                                                    .type
+                                                                                    ?.requires_report ??
+                                                                                    true)
+                                                                            ) {
+                                                                                router.get(
+                                                                                    `/specimens/${specimen.sequence_code || specimen.id}/report-editor`,
+                                                                                );
+                                                                            }
+                                                                        }}
+                                                                    >
+                                                                        {isSelectionMode && (
+                                                                            <TableCell
+                                                                                className="w-[50px] py-2.5 text-center"
+                                                                                onClick={(
+                                                                                    e,
+                                                                                ) =>
+                                                                                    e.stopPropagation()
+                                                                                }
+                                                                            >
+                                                                                <Checkbox
+                                                                                    checked={selectedIds.includes(
+                                                                                        specimen.id,
+                                                                                    )}
+                                                                                    onCheckedChange={() =>
+                                                                                        toggleSelectSpecimen(
+                                                                                            specimen.id,
+                                                                                        )
+                                                                                    }
+                                                                                />
+                                                                            </TableCell>
+                                                                        )}
+                                                                        <TableCell className="font-mono text-xs font-semibold text-primary">
+                                                                            <div className="flex flex-col gap-1 py-1">
+                                                                                {(() => {
+                                                                                    const isPathologist =
+                                                                                        specimen.users?.some(
+                                                                                            (
+                                                                                                u: any,
+                                                                                            ) =>
+                                                                                                u.id ===
+                                                                                                props
+                                                                                                    .auth
+                                                                                                    ?.user
+                                                                                                    ?.id,
+                                                                                        );
+                                                                                    const isCollaborator =
+                                                                                        specimen.collaborators?.some(
+                                                                                            (
+                                                                                                c: any,
+                                                                                            ) =>
+                                                                                                c.id ===
+                                                                                                props
+                                                                                                    .auth
+                                                                                                    ?.user
+                                                                                                    ?.id,
+                                                                                        );
+
+                                                                                    if (
+                                                                                        !isPathologist &&
+                                                                                        !isCollaborator
+                                                                                    ) {
+                                                                                        return null;
+                                                                                    }
+
+                                                                                    return (
+                                                                                        <div className="flex flex-wrap gap-1">
+                                                                                            {isPathologist && (
+                                                                                                <Badge
+                                                                                                    variant="outline"
+                                                                                                    className="border-blue-500/20 bg-blue-500/10 px-1 py-0 text-[8px] font-semibold text-blue-500 uppercase"
+                                                                                                >
+                                                                                                    Patólogo
+                                                                                                </Badge>
+                                                                                            )}
+                                                                                            {isCollaborator && (
+                                                                                                <Badge
+                                                                                                    variant="outline"
+                                                                                                    className="border-emerald-500/20 bg-emerald-500/10 px-1 py-0 text-[8px] font-semibold text-emerald-500 uppercase"
+                                                                                                >
+                                                                                                    Colaborador
+                                                                                                </Badge>
+                                                                                            )}
+                                                                                        </div>
+                                                                                    );
+                                                                                })()}
+                                                                                <div className="flex min-h-[24px] flex-wrap items-center gap-1">
+                                                                                    <span>
+                                                                                        {specimen.sequence_code ||
+                                                                                            `#${specimen.id}`}
+                                                                                    </span>
+                                                                                    <CopyButton
+                                                                                        text={
+                                                                                            specimen.sequence_code ||
+                                                                                            `#${specimen.id}`
+                                                                                        }
+                                                                                    />
+                                                                                    {specimen.work_orders &&
+                                                                                        specimen
+                                                                                            .work_orders
+                                                                                            .length >
+                                                                                            0 && (
+                                                                                            <Badge
+                                                                                                variant="secondary"
+                                                                                                className="animate-in cursor-pointer rounded-full border bg-primary/5 px-1.5 py-0.5 text-[10px] font-bold text-primary select-none fade-in hover:bg-primary/10"
+                                                                                                onClick={(
+                                                                                                    e,
+                                                                                                ) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    setSelectedSpecimenForWorkOrdersList(
+                                                                                                        specimen,
+                                                                                                    );
+                                                                                                }}
+                                                                                                title={`${specimen.work_orders.length} órdenes de trabajo creadas. Haga clic para ver detalles.`}
+                                                                                            >
+                                                                                                <Layers className="mr-0.5 h-3 w-3 text-primary" />
+                                                                                                {
+                                                                                                    specimen
+                                                                                                        .work_orders
+                                                                                                        .length
+                                                                                                }
+                                                                                            </Badge>
+                                                                                        )}
+                                                                                    {specimen.cuttings &&
+                                                                                        specimen
+                                                                                            .cuttings
+                                                                                            .length >
+                                                                                            0 && (
+                                                                                            <Badge
+                                                                                                variant="secondary"
+                                                                                                className="animate-in cursor-pointer rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 select-none fade-in hover:bg-violet-100 dark:border-violet-900/50 dark:bg-violet-950/30 dark:text-violet-400"
+                                                                                                onClick={(
+                                                                                                    e,
+                                                                                                ) => {
+                                                                                                    e.stopPropagation();
+                                                                                                    setSpecimenForCuttings(
+                                                                                                        specimen,
+                                                                                                    );
+                                                                                                    setIsManageCuttingsOpen(
+                                                                                                        true,
+                                                                                                    );
+                                                                                                }}
+                                                                                                title={`${specimen.cuttings.length} cortes registrados. Haga clic para administrar.`}
+                                                                                            >
+                                                                                                <Scissors className="mr-0.5 h-3.5 w-3.5 shrink-0 fill-violet-600/10 text-violet-600" />
+
+                                                                                                x
+                                                                                                {
+                                                                                                    specimen
+                                                                                                        .cuttings
+                                                                                                        .length
+                                                                                                }
+                                                                                            </Badge>
+                                                                                        )}
+                                                                                </div>
+                                                                                <div className="font-sans text-[10px] font-normal text-muted-foreground">
+                                                                                    {specimen.created_at
+                                                                                        ? format(
+                                                                                              new Date(
+                                                                                                  specimen.created_at,
+                                                                                              ),
+                                                                                              'dd/MM/yyyy h:mm a',
+                                                                                          )
+                                                                                        : 'N/A'}
+                                                                                </div>
+                                                                            </div>
+                                                                        </TableCell>
+                                                                        {/* Visual Day Calendar Tear-off Widget + Inline Status Badge */}
+                                                                        <TableCell className="py-2.5">
+                                                                            <div className="flex items-center gap-2">
+                                                                                {(() => {
+                                                                                    const isLight =
+                                                                                        [
+                                                                                            'yellow',
+                                                                                            '#ffff00',
+                                                                                            '#facc15',
+                                                                                            '#eab308',
+                                                                                            '#ffeb3b',
+                                                                                        ].includes(
+                                                                                            priorityColor
+                                                                                                .toLowerCase()
+                                                                                                .trim(),
+                                                                                        );
+
+                                                                                    return (
+                                                                                        <div className="flex max-w-[62px] min-w-[62px] flex-col items-center justify-center overflow-hidden rounded-md border border-muted-foreground/20 bg-background text-center shadow-xs">
+                                                                                            <div
+                                                                                                className={`w-full py-0.5 text-[8.5px] leading-none font-bold tracking-wider uppercase ${isLight ? 'text-neutral-900' : 'text-white'}`}
+                                                                                                style={{
+                                                                                                    backgroundColor:
+                                                                                                        priorityColor,
+                                                                                                }}
+                                                                                            >
+                                                                                                {format(
+                                                                                                    dueDate,
+                                                                                                    'MMM',
+                                                                                                    {
+                                                                                                        locale: es,
+                                                                                                    },
+                                                                                                )}
+                                                                                            </div>
+                                                                                            <div className="mt-0.5 px-1.5 py-0.5 text-base leading-none font-black text-foreground">
+                                                                                                {format(
+                                                                                                    dueDate,
+                                                                                                    'dd',
+                                                                                                )}
+                                                                                            </div>
+                                                                                            <div className="mt-0.5 pb-1 text-[8.5px] leading-none text-muted-foreground">
+                                                                                                {format(
+                                                                                                    dueDate,
+                                                                                                    'h:mm a',
+                                                                                                )}
+                                                                                            </div>
+                                                                                        </div>
+                                                                                    );
+                                                                                })()}
+                                                                                {(() => {
+                                                                                    const dueInfo =
+                                                                                        getDueDateInfo(
+                                                                                            specimen,
+                                                                                        );
+
+                                                                                    if (
+                                                                                        !dueInfo ||
+                                                                                        [
+                                                                                            'finalized',
+                                                                                            'delivered',
+                                                                                            'cancelled',
+                                                                                        ].includes(
+                                                                                            specimen.status,
+                                                                                        )
+                                                                                    ) {
+                                                                                        return null;
+                                                                                    }
+
+                                                                                    return (
+                                                                                        <div
+                                                                                            suppressHydrationWarning
+                                                                                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap ${dueInfo.colorClass}`}
+                                                                                            title={`Vencimiento Interno: ${dueInfo.fullDueDate}`}
+                                                                                        >
+                                                                                            <CalendarClock className="h-3 w-3 shrink-0" />
+                                                                                            <span>
+                                                                                                {dueInfo.isExpired
+                                                                                                    ? 'Vencida:'
+                                                                                                    : 'Est:'}{' '}
+                                                                                                {
+                                                                                                    dueInfo.dueDateFormatted
+                                                                                                }
+                                                                                            </span>
+                                                                                        </div>
+                                                                                    );
+                                                                                })()}
+                                                                            </div>
+                                                                        </TableCell>
+                                                                        <TableCell className="font-medium text-foreground">
+                                                                            {specimen
+                                                                                .customer_relation
+                                                                                ?.name ||
+                                                                                'N/A'}
+                                                                        </TableCell>
+                                                                        <TableCell className="text-sm text-muted-foreground">
+                                                                            <div className="font-medium text-foreground">
+                                                                                {specimen
+                                                                                    .type
+                                                                                    ?.name ||
+                                                                                    'N/A'}
+                                                                            </div>
+                                                                            {(() => {
+                                                                                const exams =
+                                                                                    getSpecimenExaminations(
+                                                                                        specimen,
+                                                                                    );
+
+                                                                                if (
+                                                                                    exams.length ===
+                                                                                    0
+                                                                                ) {
+                                                                                    return (
+                                                                                        <div className="mt-0.5 text-xs text-muted-foreground">
+                                                                                            N/A
+                                                                                        </div>
+                                                                                    );
+                                                                                }
+
+                                                                                return (
+                                                                                    <div className="mt-1 flex flex-col gap-0.5">
+                                                                                        {exams.map(
+                                                                                            (
+                                                                                                exam,
+                                                                                                idx,
+                                                                                            ) => (
+                                                                                                <div
+                                                                                                    key={
+                                                                                                        idx
+                                                                                                    }
+                                                                                                    className="text-xs font-medium text-muted-foreground"
+                                                                                                >
+                                                                                                    {exams.length >
+                                                                                                    1
+                                                                                                        ? '•'
+                                                                                                        : ''}{' '}
+                                                                                                    {
+                                                                                                        exam.name
+                                                                                                    }
+                                                                                                </div>
+                                                                                            ),
+                                                                                        )}
+                                                                                    </div>
+                                                                                );
+                                                                            })()}
+                                                                        </TableCell>
+                                                                        <TableCell>
+                                                                            {(() => {
+                                                                                const color =
+                                                                                    specimen.status_color ||
+                                                                                    '#cbd5e1';
+
+                                                                                return (
+                                                                                    <Badge
+                                                                                        variant="outline"
+                                                                                        className="font-regular rounded-full px-2.5 py-0.5 text-xs"
+                                                                                        style={{
+                                                                                            backgroundColor: `${color}15`,
+                                                                                            color: color,
+                                                                                            borderColor: `${color}30`,
+                                                                                        }}
+                                                                                    >
+                                                                                        {
+                                                                                            statusName
+                                                                                        }
+                                                                                    </Badge>
+                                                                                );
+                                                                            })()}
+                                                                        </TableCell>
+                                                                        <TableCell>
+                                                                            {(() => {
+                                                                                const summary =
+                                                                                    getCuttingsSummary(
+                                                                                        specimen.cuttings,
+                                                                                    );
+
+                                                                                if (
+                                                                                    !summary
+                                                                                ) {
+                                                                                    return (
+                                                                                        <span className="text-xs text-muted-foreground italic">
+                                                                                            N/A
+                                                                                        </span>
+                                                                                    );
+                                                                                }
+
+                                                                                return (
+                                                                                    <div className="flex flex-wrap gap-1">
+                                                                                        <Badge
+                                                                                            variant="outline"
+                                                                                            className="border-amber-200 bg-amber-50 text-[10px] font-semibold text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-400"
+                                                                                        >
+                                                                                            {
+                                                                                                summary.range
+                                                                                            }
+                                                                                        </Badge>
+                                                                                        <Badge
+                                                                                            variant="outline"
+                                                                                            className="border-blue-200 bg-blue-50 text-[10px] font-semibold text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-400"
+                                                                                        >
+                                                                                            {
+                                                                                                summary.totalCassettes
+                                                                                            }{' '}
+                                                                                            {summary.totalCassettes ===
+                                                                                            1
+                                                                                                ? 'casete'
+                                                                                                : 'casetes'}
+                                                                                        </Badge>
+                                                                                        <Badge
+                                                                                            variant="outline"
+                                                                                            className="border-purple-200 bg-purple-50 text-[10px] font-semibold text-purple-700 dark:border-purple-900/50 dark:bg-purple-950/30 dark:text-purple-400"
+                                                                                        >
+                                                                                            {
+                                                                                                summary.totalSlides
+                                                                                            }{' '}
+                                                                                            {summary.totalSlides ===
+                                                                                            1
+                                                                                                ? 'lámina'
+                                                                                                : 'láminas'}
+                                                                                        </Badge>
+                                                                                    </div>
+                                                                                );
+                                                                            })()}
+                                                                        </TableCell>
+                                                                        <TableCell>
+                                                                            {(() => {
+                                                                                const statusSummary =
+                                                                                    getCuttingsStatusSummary(
+                                                                                        specimen.cuttings,
+                                                                                    );
+
+                                                                                if (
+                                                                                    !statusSummary
+                                                                                ) {
+                                                                                    return (
+                                                                                        <span className="text-xs text-muted-foreground italic">
+                                                                                            N/A
+                                                                                        </span>
+                                                                                    );
+                                                                                }
+
+                                                                                return (
+                                                                                    <div className="flex flex-wrap gap-1">
+                                                                                        {statusSummary.map(
+                                                                                            (
+                                                                                                item,
+                                                                                            ) => (
+                                                                                                <Badge
+                                                                                                    key={
+                                                                                                        item.status
+                                                                                                    }
+                                                                                                    variant="outline"
+                                                                                                    className={
+                                                                                                        item.className
+                                                                                                    }
+                                                                                                >
+                                                                                                    {
+                                                                                                        item.label
+                                                                                                    }{' '}
+                                                                                                    x
+                                                                                                    {
+                                                                                                        item.count
+                                                                                                    }
+                                                                                                </Badge>
+                                                                                            ),
+                                                                                        )}
+                                                                                    </div>
+                                                                                );
+                                                                            })()}
+                                                                        </TableCell>
+
                                                                         <TableCell
-                                                                            className="w-[50px] py-2.5 text-center"
+                                                                            className={cn(
+                                                                                'sticky right-0 z-10 w-[100px] min-w-[100px] border-l border-border bg-card text-right transition-colors group-hover:bg-muted/30',
+                                                                                selectedIds.includes(
+                                                                                    specimen.id,
+                                                                                ) &&
+                                                                                    'bg-card group-hover:bg-primary/[0.06]',
+                                                                            )}
                                                                             onClick={(
                                                                                 e,
                                                                             ) =>
                                                                                 e.stopPropagation()
                                                                             }
                                                                         >
-                                                                            <Checkbox
-                                                                                checked={selectedIds.includes(
-                                                                                    specimen.id,
-                                                                                )}
-                                                                                onCheckedChange={() =>
-                                                                                    toggleSelectSpecimen(
-                                                                                        specimen.id,
-                                                                                    )
-                                                                                }
-                                                                            />
-                                                                        </TableCell>
-                                                                    )}
-                                                                    <TableCell className="font-mono text-xs font-semibold text-primary">
-                                                                        <div className="flex flex-col gap-1 py-1">
-                                                                            {(() => {
-                                                                                const isPathologist =
-                                                                                    specimen.users?.some(
-                                                                                        (
-                                                                                            u: any,
-                                                                                        ) =>
-                                                                                            u.id ===
-                                                                                            props
-                                                                                                .auth
-                                                                                                ?.user
-                                                                                                ?.id,
-                                                                                    );
-                                                                                const isCollaborator =
-                                                                                    specimen.collaborators?.some(
-                                                                                        (
-                                                                                            c: any,
-                                                                                        ) =>
-                                                                                            c.id ===
-                                                                                            props
-                                                                                                .auth
-                                                                                                ?.user
-                                                                                                ?.id,
-                                                                                    );
-
-                                                                                if (
-                                                                                    !isPathologist &&
-                                                                                    !isCollaborator
-                                                                                ) {
-                                                                                    return null;
-                                                                                }
-
-                                                                                return (
-                                                                                    <div className="flex flex-wrap gap-1">
-                                                                                        {isPathologist && (
-                                                                                            <Badge
-                                                                                                variant="outline"
-                                                                                                className="border-blue-500/20 bg-blue-500/10 px-1 py-0 text-[8px] font-semibold text-blue-500 uppercase"
-                                                                                            >
-                                                                                                Patólogo
-                                                                                            </Badge>
-                                                                                        )}
-                                                                                        {isCollaborator && (
-                                                                                            <Badge
-                                                                                                variant="outline"
-                                                                                                className="border-emerald-500/20 bg-emerald-500/10 px-1 py-0 text-[8px] font-semibold text-emerald-500 uppercase"
-                                                                                            >
-                                                                                                Colaborador
-                                                                                            </Badge>
-                                                                                        )}
-                                                                                    </div>
-                                                                                );
-                                                                            })()}
-                                                                            <div className="flex min-h-[24px] flex-wrap items-center gap-1">
-                                                                                <span>
-                                                                                    {specimen.sequence_code ||
-                                                                                        `#${specimen.id}`}
-                                                                                </span>
-                                                                                <CopyButton
-                                                                                    text={
-                                                                                        specimen.sequence_code ||
-                                                                                        `#${specimen.id}`
-                                                                                    }
-                                                                                />
-                                                                                {specimen.work_orders &&
-                                                                                    specimen
-                                                                                        .work_orders
-                                                                                        .length >
-                                                                                        0 && (
-                                                                                        <Badge
-                                                                                            variant="secondary"
-                                                                                            className="animate-in cursor-pointer rounded-full border bg-primary/5 px-1.5 py-0.5 text-[10px] font-bold text-primary select-none fade-in hover:bg-primary/10"
-                                                                                            onClick={(
-                                                                                                e,
-                                                                                            ) => {
-                                                                                                e.stopPropagation();
-                                                                                                setSelectedSpecimenForWorkOrdersList(
-                                                                                                    specimen,
-                                                                                                );
-                                                                                            }}
-                                                                                            title={`${specimen.work_orders.length} órdenes de trabajo creadas. Haga clic para ver detalles.`}
-                                                                                        >
-                                                                                            <Layers className="mr-0.5 h-3 w-3 text-primary" />
-                                                                                            {
-                                                                                                specimen
-                                                                                                    .work_orders
-                                                                                                    .length
-                                                                                            }
-                                                                                        </Badge>
-                                                                                    )}
-                                                                                {specimen.cuttings &&
-                                                                                    specimen
-                                                                                        .cuttings
-                                                                                        .length >
-                                                                                        0 && (
-                                                                                        <Badge
-                                                                                            variant="secondary"
-                                                                                            className="animate-in cursor-pointer rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 select-none fade-in hover:bg-violet-100 dark:border-violet-900/50 dark:bg-violet-950/30 dark:text-violet-400"
-                                                                                            onClick={(
-                                                                                                e,
-                                                                                            ) => {
-                                                                                                e.stopPropagation();
-                                                                                                setSpecimenForCuttings(
-                                                                                                    specimen,
-                                                                                                );
-                                                                                                setIsManageCuttingsOpen(
-                                                                                                    true,
-                                                                                                );
-                                                                                            }}
-                                                                                            title={`${specimen.cuttings.length} cortes registrados. Haga clic para administrar.`}
-                                                                                        >
-                                                                                            <Scissors className="mr-0.5 h-3.5 w-3.5 shrink-0 fill-violet-600/10 text-violet-600" />
-
-                                                                                            x
-                                                                                            {
-                                                                                                specimen
-                                                                                                    .cuttings
-                                                                                                    .length
-                                                                                            }
-                                                                                        </Badge>
-                                                                                    )}
-                                                                            </div>
-                                                                            <div className="font-sans text-[10px] font-normal text-muted-foreground">
-                                                                                {specimen.created_at
-                                                                                    ? format(
-                                                                                          new Date(
-                                                                                              specimen.created_at,
-                                                                                          ),
-                                                                                          'dd/MM/yyyy h:mm a',
-                                                                                      )
-                                                                                    : 'N/A'}
-                                                                            </div>
-                                                                        </div>
-                                                                    </TableCell>
-                                                                    {/* Visual Day Calendar Tear-off Widget + Inline Status Badge */}
-                                                                    <TableCell className="py-2.5">
-                                                                        <div className="flex items-center gap-2">
-                                                                            {(() => {
-                                                                                const isLight =
-                                                                                    [
-                                                                                        'yellow',
-                                                                                        '#ffff00',
-                                                                                        '#facc15',
-                                                                                        '#eab308',
-                                                                                        '#ffeb3b',
-                                                                                    ].includes(
-                                                                                        priorityColor
-                                                                                            .toLowerCase()
-                                                                                            .trim(),
-                                                                                    );
-
-                                                                                return (
-                                                                                    <div className="flex max-w-[62px] min-w-[62px] flex-col items-center justify-center overflow-hidden rounded-md border border-muted-foreground/20 bg-background text-center shadow-xs">
-                                                                                        <div
-                                                                                            className={`w-full py-0.5 text-[8.5px] leading-none font-bold tracking-wider uppercase ${isLight ? 'text-neutral-900' : 'text-white'}`}
-                                                                                            style={{
-                                                                                                backgroundColor:
-                                                                                                    priorityColor,
-                                                                                            }}
-                                                                                        >
-                                                                                            {format(
-                                                                                                dueDate,
-                                                                                                'MMM',
-                                                                                                {
-                                                                                                    locale: es,
-                                                                                                },
-                                                                                            )}
-                                                                                        </div>
-                                                                                        <div className="mt-0.5 px-1.5 py-0.5 text-base leading-none font-black text-foreground">
-                                                                                            {format(
-                                                                                                dueDate,
-                                                                                                'dd',
-                                                                                            )}
-                                                                                        </div>
-                                                                                        <div className="mt-0.5 pb-1 text-[8.5px] leading-none text-muted-foreground">
-                                                                                            {format(
-                                                                                                dueDate,
-                                                                                                'h:mm a',
-                                                                                            )}
-                                                                                        </div>
-                                                                                    </div>
-                                                                                );
-                                                                            })()}
-                                                                            {(() => {
-                                                                                const dueInfo =
-                                                                                    getDueDateInfo(
-                                                                                        specimen,
-                                                                                    );
-
-                                                                                if (
-                                                                                    !dueInfo ||
-                                                                                    [
-                                                                                        'finalized',
-                                                                                        'delivered',
-                                                                                        'cancelled',
-                                                                                    ].includes(
-                                                                                        specimen.status,
-                                                                                    )
-                                                                                ) {
-                                                                                    return null;
-                                                                                }
-
-                                                                                return (
-                                                                                    <div
-                                                                                        suppressHydrationWarning
-                                                                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap ${dueInfo.colorClass}`}
-                                                                                        title={`Vencimiento Interno: ${dueInfo.fullDueDate}`}
-                                                                                    >
-                                                                                        <CalendarClock className="h-3 w-3 shrink-0" />
-                                                                                        <span>
-                                                                                            {dueInfo.isExpired
-                                                                                                ? 'Vencida:'
-                                                                                                : 'Est:'}{' '}
-                                                                                            {
-                                                                                                dueInfo.dueDateFormatted
-                                                                                            }
-                                                                                        </span>
-                                                                                    </div>
-                                                                                );
-                                                                            })()}
-                                                                        </div>
-                                                                    </TableCell>
-                                                                    <TableCell className="font-medium text-foreground">
-                                                                        {specimen
-                                                                            .customer_relation
-                                                                            ?.name ||
-                                                                            'N/A'}
-                                                                    </TableCell>
-                                                                    <TableCell className="text-sm text-muted-foreground">
-                                                                        <div className="font-medium text-foreground">
-                                                                            {specimen
-                                                                                .type
-                                                                                ?.name ||
-                                                                                'N/A'}
-                                                                        </div>
-                                                                        {(() => {
-                                                                            const exams =
-                                                                                getSpecimenExaminations(
-                                                                                    specimen,
-                                                                                );
-
-                                                                            if (
-                                                                                exams.length ===
-                                                                                0
-                                                                            ) {
-                                                                                return (
-                                                                                    <div className="mt-0.5 text-xs text-muted-foreground">
-                                                                                        N/A
-                                                                                    </div>
-                                                                                );
-                                                                            }
-
-                                                                            return (
-                                                                                <div className="mt-1 flex flex-col gap-0.5">
-                                                                                    {exams.map(
-                                                                                        (
-                                                                                            exam,
-                                                                                            idx,
-                                                                                        ) => (
-                                                                                            <div
-                                                                                                key={
-                                                                                                    idx
-                                                                                                }
-                                                                                                className="text-xs font-medium text-muted-foreground"
-                                                                                            >
-                                                                                                {exams.length >
-                                                                                                1
-                                                                                                    ? '•'
-                                                                                                    : ''}{' '}
-                                                                                                {
-                                                                                                    exam.name
-                                                                                                }
-                                                                                            </div>
-                                                                                        ),
-                                                                                    )}
-                                                                                </div>
-                                                                            );
-                                                                        })()}
-                                                                    </TableCell>
-                                                                    <TableCell>
-                                                                        {(() => {
-                                                                            const color =
-                                                                                specimen.status_color ||
-                                                                                '#cbd5e1';
-
-                                                                            return (
-                                                                                <Badge
-                                                                                    variant="outline"
-                                                                                    className="font-regular rounded-full px-2.5 py-0.5 text-xs"
-                                                                                    style={{
-                                                                                        backgroundColor: `${color}15`,
-                                                                                        color: color,
-                                                                                        borderColor: `${color}30`,
+                                                                            <div className="flex items-center justify-end gap-1">
+                                                                                <Button
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-8 w-8 hover:bg-accent hover:text-accent-foreground"
+                                                                                    onClick={() => {
+                                                                                        handleViewSpecimen(
+                                                                                            specimen,
+                                                                                        );
                                                                                     }}
+                                                                                    title="Ver detalles"
                                                                                 >
-                                                                                    {
-                                                                                        statusName
-                                                                                    }
-                                                                                </Badge>
-                                                                            );
-                                                                        })()}
-                                                                    </TableCell>
-                                                                    <TableCell>
-                                                                        {(() => {
-                                                                            const summary =
-                                                                                getCuttingsSummary(
-                                                                                    specimen.cuttings,
-                                                                                );
-
-                                                                            if (
-                                                                                !summary
-                                                                            ) {
-                                                                                return (
-                                                                                    <span className="text-xs text-muted-foreground italic">
-                                                                                        N/A
-                                                                                    </span>
-                                                                                );
-                                                                            }
-
-                                                                            return (
-                                                                                <div className="flex flex-wrap gap-1">
-                                                                                    <Badge
-                                                                                        variant="outline"
-                                                                                        className="border-amber-200 bg-amber-50 text-[10px] font-semibold text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-400"
+                                                                                    <Eye className="h-4 w-4" />
+                                                                                </Button>
+                                                                                <DropdownMenu>
+                                                                                    <DropdownMenuTrigger
+                                                                                        asChild
                                                                                     >
-                                                                                        {
-                                                                                            summary.range
-                                                                                        }
-                                                                                    </Badge>
-                                                                                    <Badge
-                                                                                        variant="outline"
-                                                                                        className="border-blue-200 bg-blue-50 text-[10px] font-semibold text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-400"
+                                                                                        <Button
+                                                                                            variant="ghost"
+                                                                                            size="icon"
+                                                                                            className="h-8 w-8 hover:bg-accent hover:text-accent-foreground"
+                                                                                            title="Acciones"
+                                                                                        >
+                                                                                            <EllipsisVertical className="h-4 w-4" />
+                                                                                        </Button>
+                                                                                    </DropdownMenuTrigger>
+                                                                                    <DropdownMenuContent
+                                                                                        align="end"
+                                                                                        className="w-56"
                                                                                     >
-                                                                                        {
-                                                                                            summary.totalCassettes
-                                                                                        }{' '}
-                                                                                        {summary.totalCassettes ===
-                                                                                        1
-                                                                                            ? 'casete'
-                                                                                            : 'casetes'}
-                                                                                    </Badge>
-                                                                                    <Badge
-                                                                                        variant="outline"
-                                                                                        className="border-purple-200 bg-purple-50 text-[10px] font-semibold text-purple-700 dark:border-purple-900/50 dark:bg-purple-950/30 dark:text-purple-400"
-                                                                                    >
-                                                                                        {
-                                                                                            summary.totalSlides
-                                                                                        }{' '}
-                                                                                        {summary.totalSlides ===
-                                                                                        1
-                                                                                            ? 'lámina'
-                                                                                            : 'láminas'}
-                                                                                    </Badge>
-                                                                                </div>
-                                                                            );
-                                                                        })()}
-                                                                    </TableCell>
-                                                                    <TableCell>
-                                                                        {(() => {
-                                                                            const statusSummary =
-                                                                                getCuttingsStatusSummary(
-                                                                                    specimen.cuttings,
-                                                                                );
-
-                                                                            if (
-                                                                                !statusSummary
-                                                                            ) {
-                                                                                return (
-                                                                                    <span className="text-xs text-muted-foreground italic">
-                                                                                        N/A
-                                                                                    </span>
-                                                                                );
-                                                                            }
-
-                                                                            return (
-                                                                                <div className="flex flex-wrap gap-1">
-                                                                                    {statusSummary.map(
-                                                                                        (
-                                                                                            item,
-                                                                                        ) => (
-                                                                                            <Badge
-                                                                                                key={
-                                                                                                    item.status
-                                                                                                }
-                                                                                                variant="outline"
-                                                                                                className={
-                                                                                                    item.className
-                                                                                                }
-                                                                                            >
-                                                                                                {
-                                                                                                    item.label
-                                                                                                }{' '}
-                                                                                                x
-                                                                                                {
-                                                                                                    item.count
-                                                                                                }
-                                                                                            </Badge>
-                                                                                        ),
-                                                                                    )}
-                                                                                </div>
-                                                                            );
-                                                                        })()}
-                                                                    </TableCell>
-
-                                                                    <TableCell
-                                                                        className={cn(
-                                                                            'sticky right-0 z-10 w-[100px] min-w-[100px] border-l border-border bg-card text-right transition-colors group-hover:bg-muted/30',
-                                                                            selectedIds.includes(
-                                                                                specimen.id,
-                                                                            ) &&
-                                                                                'bg-card group-hover:bg-primary/[0.06]',
-                                                                        )}
-                                                                        onClick={(
-                                                                            e,
-                                                                        ) =>
-                                                                            e.stopPropagation()
-                                                                        }
-                                                                    >
-                                                                        <div className="flex items-center justify-end gap-1">
-                                                                            <Button
-                                                                                variant="ghost"
-                                                                                size="icon"
-                                                                                className="h-8 w-8 hover:bg-accent hover:text-accent-foreground"
-                                                                                onClick={() => {
-                                                                                    handleViewSpecimen(
-                                                                                        specimen,
-                                                                                    );
-                                                                                }}
-                                                                                title="Ver detalles"
-                                                                            >
-                                                                                <Eye className="h-4 w-4" />
-                                                                            </Button>
-                                                                            <DropdownMenu>
-                                                                                <DropdownMenuTrigger
-                                                                                    asChild
-                                                                                >
-                                                                                    <Button
-                                                                                        variant="ghost"
-                                                                                        size="icon"
-                                                                                        className="h-8 w-8 hover:bg-accent hover:text-accent-foreground"
-                                                                                        title="Acciones"
-                                                                                    >
-                                                                                        <EllipsisVertical className="h-4 w-4" />
-                                                                                    </Button>
-                                                                                </DropdownMenuTrigger>
-                                                                                <DropdownMenuContent
-                                                                                    align="end"
-                                                                                    className="w-56"
-                                                                                >
-                                                                                    {!(
-                                                                                        specimen
-                                                                                            .type
-                                                                                            ?.requires_report ??
-                                                                                        true
-                                                                                    ) &&
-                                                                                        specimen.next_status && (
-                                                                                            <DropdownMenuItem
-                                                                                                onClick={() =>
-                                                                                                    handleAdvanceStatus(
-                                                                                                        specimen,
-                                                                                                    )
-                                                                                                }
-                                                                                                className="group cursor-pointer font-medium text-emerald-600 focus:bg-emerald-50 focus:text-emerald-700 dark:text-emerald-400 dark:focus:bg-emerald-950/40"
-                                                                                            >
-                                                                                                <ArrowRight className="mr-2 h-4 w-4 text-emerald-600 transition-transform group-hover:translate-x-0.5 dark:text-emerald-400" />
-                                                                                                <span>
-                                                                                                    Avanzar
-                                                                                                    a{' '}
-                                                                                                    {specimen.next_status_label ||
-                                                                                                        specimen.next_status}
-                                                                                                </span>
-                                                                                            </DropdownMenuItem>
-                                                                                        )}
-                                                                                    {hasReportEditorPermission &&
-                                                                                        ((specimen
-                                                                                            .type
-                                                                                            ?.requires_report ??
-                                                                                        true) ? (
+                                                                                        {!(
+                                                                                            specimen
+                                                                                                .type
+                                                                                                ?.requires_report ??
+                                                                                            true
+                                                                                        ) &&
+                                                                                            specimen.next_status && (
+                                                                                                <DropdownMenuItem
+                                                                                                    onClick={() =>
+                                                                                                        handleAdvanceStatus(
+                                                                                                            specimen,
+                                                                                                        )
+                                                                                                    }
+                                                                                                    className="group cursor-pointer font-medium text-emerald-600 focus:bg-emerald-50 focus:text-emerald-700 dark:text-emerald-400 dark:focus:bg-emerald-950/40"
+                                                                                                >
+                                                                                                    <ArrowRight className="mr-2 h-4 w-4 text-emerald-600 transition-transform group-hover:translate-x-0.5 dark:text-emerald-400" />
+                                                                                                    <span>
+                                                                                                        Avanzar
+                                                                                                        a{' '}
+                                                                                                        {specimen.next_status_label ||
+                                                                                                            specimen.next_status}
+                                                                                                    </span>
+                                                                                                </DropdownMenuItem>
+                                                                                            )}
+                                                                                        {hasReportEditorPermission &&
+                                                                                            ((specimen
+                                                                                                .type
+                                                                                                ?.requires_report ??
+                                                                                            true) ? (
+                                                                                                <DropdownMenuItem
+                                                                                                    onClick={() => {
+                                                                                                        router.get(
+                                                                                                            `/specimens/${specimen.sequence_code || specimen.id}/report-editor`,
+                                                                                                        );
+                                                                                                    }}
+                                                                                                    className="group cursor-pointer"
+                                                                                                >
+                                                                                                    <FileText className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
+                                                                                                    <span>
+                                                                                                        Editor
+                                                                                                        de
+                                                                                                        Reporte
+                                                                                                    </span>
+                                                                                                </DropdownMenuItem>
+                                                                                            ) : (
+                                                                                                <TooltipProvider>
+                                                                                                    <Tooltip>
+                                                                                                        <TooltipTrigger
+                                                                                                            asChild
+                                                                                                        >
+                                                                                                            <div className="w-full">
+                                                                                                                <DropdownMenuItem
+                                                                                                                    disabled
+                                                                                                                    className="cursor-not-allowed opacity-50"
+                                                                                                                    onClick={(
+                                                                                                                        e,
+                                                                                                                    ) =>
+                                                                                                                        e.stopPropagation()
+                                                                                                                    }
+                                                                                                                >
+                                                                                                                    <FileText className="mr-2 h-4 w-4 text-muted-foreground" />
+                                                                                                                    <span>
+                                                                                                                        Editor
+                                                                                                                        de
+                                                                                                                        Reporte
+                                                                                                                    </span>
+                                                                                                                </DropdownMenuItem>
+                                                                                                            </div>
+                                                                                                        </TooltipTrigger>
+                                                                                                        <TooltipContent side="left">
+                                                                                                            <span>
+                                                                                                                {`El espécimen "${specimen.sequence_code || specimen.type?.name || specimen.id}" no requiere informe`}
+                                                                                                            </span>
+                                                                                                        </TooltipContent>
+                                                                                                    </Tooltip>
+                                                                                                </TooltipProvider>
+                                                                                            ))}
+                                                                                        {hasCuttingsPermission && (
                                                                                             <DropdownMenuItem
                                                                                                 onClick={() => {
-                                                                                                    router.get(
-                                                                                                        `/specimens/${specimen.sequence_code || specimen.id}/report-editor`,
+                                                                                                    setSpecimenForCuttings(
+                                                                                                        specimen,
+                                                                                                    );
+                                                                                                    setIsManageCuttingsOpen(
+                                                                                                        true,
                                                                                                     );
                                                                                                 }}
                                                                                                 className="group cursor-pointer"
                                                                                             >
-                                                                                                <FileText className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
+                                                                                                <Scissors className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
                                                                                                 <span>
-                                                                                                    Editor
-                                                                                                    de
-                                                                                                    Reporte
+                                                                                                    Gestionar
+                                                                                                    Cortes
                                                                                                 </span>
                                                                                             </DropdownMenuItem>
-                                                                                        ) : (
-                                                                                            <TooltipProvider>
-                                                                                                <Tooltip>
-                                                                                                    <TooltipTrigger
-                                                                                                        asChild
-                                                                                                    >
-                                                                                                        <div className="w-full">
-                                                                                                            <DropdownMenuItem
-                                                                                                                disabled
-                                                                                                                className="cursor-not-allowed opacity-50"
-                                                                                                                onClick={(
-                                                                                                                    e,
-                                                                                                                ) =>
-                                                                                                                    e.stopPropagation()
-                                                                                                                }
-                                                                                                            >
-                                                                                                                <FileText className="mr-2 h-4 w-4 text-muted-foreground" />
-                                                                                                                <span>
-                                                                                                                    Editor
-                                                                                                                    de
-                                                                                                                    Reporte
-                                                                                                                </span>
-                                                                                                            </DropdownMenuItem>
-                                                                                                        </div>
-                                                                                                    </TooltipTrigger>
-                                                                                                    <TooltipContent side="left">
-                                                                                                        <span>
-                                                                                                            {`El espécimen "${specimen.sequence_code || specimen.type?.name || specimen.id}" no requiere informe`}
-                                                                                                        </span>
-                                                                                                    </TooltipContent>
-                                                                                                </Tooltip>
-                                                                                            </TooltipProvider>
-                                                                                        ))}
-                                                                                    {hasCuttingsPermission && (
+                                                                                        )}
                                                                                         <DropdownMenuItem
                                                                                             onClick={() => {
-                                                                                                setSpecimenForCuttings(
-                                                                                                    specimen,
+                                                                                                setSelectedSpecimenForWorkOrder(
+                                                                                                    specimen.id,
                                                                                                 );
-                                                                                                setIsManageCuttingsOpen(
+                                                                                                setIsWorkOrderSheetOpen(
                                                                                                     true,
                                                                                                 );
                                                                                             }}
                                                                                             className="group cursor-pointer"
                                                                                         >
-                                                                                            <Scissors className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
+                                                                                            <ClipboardList className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
                                                                                             <span>
-                                                                                                Gestionar
-                                                                                                Cortes
+                                                                                                Crear
+                                                                                                Orden
+                                                                                                de
+                                                                                                Trabajo
                                                                                             </span>
                                                                                         </DropdownMenuItem>
-                                                                                    )}
-                                                                                    <DropdownMenuItem
-                                                                                        onClick={() => {
-                                                                                            setSelectedSpecimenForWorkOrder(
-                                                                                                specimen.id,
-                                                                                            );
-                                                                                            setIsWorkOrderSheetOpen(
-                                                                                                true,
-                                                                                            );
-                                                                                        }}
-                                                                                        className="group cursor-pointer"
-                                                                                    >
-                                                                                        <ClipboardList className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
-                                                                                        <span>
-                                                                                            Crear
-                                                                                            Orden
-                                                                                            de
-                                                                                            Trabajo
-                                                                                        </span>
-                                                                                    </DropdownMenuItem>
-                                                                                    <DropdownMenuItem
-                                                                                        onClick={() => {
-                                                                                            setSelectedSpecimenForCollaborator(
-                                                                                                specimen,
-                                                                                            );
-                                                                                            setIsCollaboratorSheetOpen(
-                                                                                                true,
-                                                                                            );
-                                                                                        }}
-                                                                                        className="group cursor-pointer"
-                                                                                    >
-                                                                                        <UserPlus className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
-                                                                                        <span>
-                                                                                            Asignar
-                                                                                            Colaboradores
-                                                                                        </span>
-                                                                                    </DropdownMenuItem>
-                                                                                    <DropdownMenuSeparator />
-                                                                                    <DropdownMenuItem
-                                                                                        onClick={() => {
-                                                                                            setStickerTargetSpecimenIds(
+                                                                                        <DropdownMenuItem
+                                                                                            onClick={() => {
+                                                                                                setSelectedSpecimenForCollaborator(
+                                                                                                    specimen,
+                                                                                                );
+                                                                                                setIsCollaboratorSheetOpen(
+                                                                                                    true,
+                                                                                                );
+                                                                                            }}
+                                                                                            className="group cursor-pointer"
+                                                                                        >
+                                                                                            <UserPlus className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
+                                                                                            <span>
+                                                                                                Asignar
+                                                                                                Colaboradores
+                                                                                            </span>
+                                                                                        </DropdownMenuItem>
+                                                                                        <DropdownMenuSeparator />
+                                                                                        <DropdownMenuItem
+                                                                                            onClick={() => {
+                                                                                                setStickerTargetSpecimenIds(
+                                                                                                    [
+                                                                                                        specimen.id,
+                                                                                                    ],
+                                                                                                );
+                                                                                                setStickerTargetCuttings(
+                                                                                                    specimen.cuttings ||
+                                                                                                        [],
+                                                                                                );
+                                                                                                setStickerSheetType(
+                                                                                                    'muestra',
+                                                                                                );
+                                                                                                setStickerSheetOpen(
+                                                                                                    true,
+                                                                                                );
+                                                                                            }}
+                                                                                            className="group cursor-pointer gap-2"
+                                                                                        >
+                                                                                            <QrCode className="h-4 w-4 text-primary" />
+                                                                                            <span>
+                                                                                                Imprimir
+                                                                                                Sticker
+                                                                                                Frasco
+                                                                                            </span>
+                                                                                        </DropdownMenuItem>
+                                                                                        <DropdownMenuItem
+                                                                                            onClick={() => {
+                                                                                                setStickerTargetSpecimenIds(
+                                                                                                    [
+                                                                                                        specimen.id,
+                                                                                                    ],
+                                                                                                );
+                                                                                                setStickerTargetCuttings(
+                                                                                                    specimen.cuttings ||
+                                                                                                        [],
+                                                                                                );
+                                                                                                setStickerSheetType(
+                                                                                                    'muestra',
+                                                                                                );
+                                                                                                setStickerSheetOpen(
+                                                                                                    true,
+                                                                                                );
+                                                                                            }}
+                                                                                            className="group cursor-pointer gap-2"
+                                                                                        >
+                                                                                            <Scissors className="h-4 w-4 text-primary" />
+                                                                                            <span>
+                                                                                                Imprimir
+                                                                                                Sticker
+                                                                                                Corte
+                                                                                            </span>
+                                                                                        </DropdownMenuItem>
+                                                                                        <DropdownMenuItem
+                                                                                            onClick={() => {
+                                                                                                setStickerTargetSpecimenIds(
+                                                                                                    [
+                                                                                                        specimen.id,
+                                                                                                    ],
+                                                                                                );
+                                                                                                setStickerTargetCuttings(
+                                                                                                    specimen.cuttings ||
+                                                                                                        [],
+                                                                                                );
+                                                                                                setStickerSheetType(
+                                                                                                    'casette',
+                                                                                                );
+                                                                                                setStickerSheetOpen(
+                                                                                                    true,
+                                                                                                );
+                                                                                            }}
+                                                                                            className="group cursor-pointer gap-2"
+                                                                                        >
+                                                                                            <Printer className="h-4 w-4 text-primary" />
+                                                                                            <span>
+                                                                                                Imprimir
+                                                                                                Stickers
+                                                                                                Casette
+                                                                                            </span>
+                                                                                        </DropdownMenuItem>
+                                                                                        <DropdownMenuSeparator />
+                                                                                        {(() => {
+                                                                                            const isSendReportAllowed =
                                                                                                 [
-                                                                                                    specimen.id,
-                                                                                                ],
-                                                                                            );
-                                                                                            setStickerTargetCuttings(
-                                                                                                specimen.cuttings ||
-                                                                                                    [],
-                                                                                            );
-                                                                                            setStickerSheetType(
-                                                                                                'muestra',
-                                                                                            );
-                                                                                            setStickerSheetOpen(
-                                                                                                true,
-                                                                                            );
-                                                                                        }}
-                                                                                        className="group cursor-pointer gap-2"
-                                                                                    >
-                                                                                        <QrCode className="h-4 w-4 text-primary" />
-                                                                                        <span>
-                                                                                            Imprimir
-                                                                                            Sticker
-                                                                                            Frasco
-                                                                                        </span>
-                                                                                    </DropdownMenuItem>
-                                                                                    <DropdownMenuItem
-                                                                                        onClick={() => {
-                                                                                            setStickerTargetSpecimenIds(
-                                                                                                [
-                                                                                                    specimen.id,
-                                                                                                ],
-                                                                                            );
-                                                                                            setStickerTargetCuttings(
-                                                                                                specimen.cuttings ||
-                                                                                                    [],
-                                                                                            );
-                                                                                            setStickerSheetType(
-                                                                                                'muestra',
-                                                                                            );
-                                                                                            setStickerSheetOpen(
-                                                                                                true,
-                                                                                            );
-                                                                                        }}
-                                                                                        className="group cursor-pointer gap-2"
-                                                                                    >
-                                                                                        <Scissors className="h-4 w-4 text-primary" />
-                                                                                        <span>
-                                                                                            Imprimir
-                                                                                            Sticker
-                                                                                            Corte
-                                                                                        </span>
-                                                                                    </DropdownMenuItem>
-                                                                                    <DropdownMenuItem
-                                                                                        onClick={() => {
-                                                                                            setStickerTargetSpecimenIds(
-                                                                                                [
-                                                                                                    specimen.id,
-                                                                                                ],
-                                                                                            );
-                                                                                            setStickerTargetCuttings(
-                                                                                                specimen.cuttings ||
-                                                                                                    [],
-                                                                                            );
-                                                                                            setStickerSheetType(
-                                                                                                'casette',
-                                                                                            );
-                                                                                            setStickerSheetOpen(
-                                                                                                true,
-                                                                                            );
-                                                                                        }}
-                                                                                        className="group cursor-pointer gap-2"
-                                                                                    >
-                                                                                        <Printer className="h-4 w-4 text-primary" />
-                                                                                        <span>
-                                                                                            Imprimir
-                                                                                            Stickers
-                                                                                            Casette
-                                                                                        </span>
-                                                                                    </DropdownMenuItem>
-                                                                                    <DropdownMenuSeparator />
-                                                                                    {(() => {
-                                                                                        const isSendReportAllowed =
-                                                                                            [
-                                                                                                'finalized',
-                                                                                                'delivered',
-                                                                                            ].includes(
-                                                                                                specimen.status,
-                                                                                            );
+                                                                                                    'finalized',
+                                                                                                    'delivered',
+                                                                                                ].includes(
+                                                                                                    specimen.status,
+                                                                                                );
 
-                                                                                        if (
-                                                                                            isSendReportAllowed
-                                                                                        ) {
-                                                                                            return (
-                                                                                                <DropdownMenuItem
-                                                                                                    onClick={() => {
-                                                                                                        setSelectedSpecimenForSendReport(
-                                                                                                            specimen,
-                                                                                                        );
-                                                                                                        setIsSendReportSheetOpen(
-                                                                                                            true,
-                                                                                                        );
-                                                                                                    }}
-                                                                                                    className="group cursor-pointer"
-                                                                                                >
-                                                                                                    <Mail className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
-                                                                                                    <span>
-                                                                                                        Enviar
-                                                                                                        Reporte
-                                                                                                    </span>
-                                                                                                </DropdownMenuItem>
-                                                                                            );
-                                                                                        }
-
-                                                                                        return (
-                                                                                            <TooltipProvider>
-                                                                                                <Tooltip>
-                                                                                                    <TooltipTrigger
-                                                                                                        asChild
+                                                                                            if (
+                                                                                                isSendReportAllowed
+                                                                                            ) {
+                                                                                                return (
+                                                                                                    <DropdownMenuItem
+                                                                                                        onClick={() => {
+                                                                                                            setSelectedSpecimenForSendReport(
+                                                                                                                specimen,
+                                                                                                            );
+                                                                                                            setIsSendReportSheetOpen(
+                                                                                                                true,
+                                                                                                            );
+                                                                                                        }}
+                                                                                                        className="group cursor-pointer"
                                                                                                     >
-                                                                                                        <div className="w-full">
-                                                                                                            <DropdownMenuItem
-                                                                                                                disabled
-                                                                                                                className="cursor-not-allowed opacity-50"
-                                                                                                                onClick={(
-                                                                                                                    e,
-                                                                                                                ) =>
-                                                                                                                    e.stopPropagation()
-                                                                                                                }
-                                                                                                            >
-                                                                                                                <Mail className="mr-2 h-4 w-4 text-muted-foreground" />
-                                                                                                                <span>
-                                                                                                                    Enviar
-                                                                                                                    Reporte
-                                                                                                                </span>
-                                                                                                            </DropdownMenuItem>
-                                                                                                        </div>
-                                                                                                    </TooltipTrigger>
-                                                                                                    <TooltipContent side="left">
+                                                                                                        <Mail className="mr-2 h-4 w-4 text-muted-foreground transition-colors group-hover:text-white group-focus:text-white" />
                                                                                                         <span>
-                                                                                                            El
-                                                                                                            reporte
-                                                                                                            solo
-                                                                                                            se
-                                                                                                            puede
-                                                                                                            enviar
-                                                                                                            una
-                                                                                                            vez
-                                                                                                            que
-                                                                                                            la
-                                                                                                            muestra
-                                                                                                            esté
-                                                                                                            finalizada
-                                                                                                            o
-                                                                                                            entregada
+                                                                                                            Enviar
+                                                                                                            Reporte
                                                                                                         </span>
-                                                                                                    </TooltipContent>
-                                                                                                </Tooltip>
-                                                                                            </TooltipProvider>
-                                                                                        );
-                                                                                    })()}
-                                                                                </DropdownMenuContent>
-                                                                            </DropdownMenu>
-                                                                        </div>
-                                                                    </TableCell>
-                                                                </TableRow>
-                                                            );
-                                                        },
-                                                    )
-                                                ) : (
-                                                    <TableRow>
-                                                        <TableCell
-                                                            colSpan={
-                                                                isSelectionMode
-                                                                    ? 9
-                                                                    : 8
-                                                            }
-                                                            className="h-20 text-center text-sm text-muted-foreground/60"
-                                                        >
-                                                            No hay muestras
-                                                            asignadas que
-                                                            coincidan con los
-                                                            filtros.
-                                                        </TableCell>
-                                                    </TableRow>
-                                                )}
-                                                {isPaginated &&
-                                                    visibleLimit <
-                                                        totalSpecimens && (
+                                                                                                    </DropdownMenuItem>
+                                                                                                );
+                                                                                            }
+
+                                                                                            return (
+                                                                                                <TooltipProvider>
+                                                                                                    <Tooltip>
+                                                                                                        <TooltipTrigger
+                                                                                                            asChild
+                                                                                                        >
+                                                                                                            <div className="w-full">
+                                                                                                                <DropdownMenuItem
+                                                                                                                    disabled
+                                                                                                                    className="cursor-not-allowed opacity-50"
+                                                                                                                    onClick={(
+                                                                                                                        e,
+                                                                                                                    ) =>
+                                                                                                                        e.stopPropagation()
+                                                                                                                    }
+                                                                                                                >
+                                                                                                                    <Mail className="mr-2 h-4 w-4 text-muted-foreground" />
+                                                                                                                    <span>
+                                                                                                                        Enviar
+                                                                                                                        Reporte
+                                                                                                                    </span>
+                                                                                                                </DropdownMenuItem>
+                                                                                                            </div>
+                                                                                                        </TooltipTrigger>
+                                                                                                        <TooltipContent side="left">
+                                                                                                            <span>
+                                                                                                                El
+                                                                                                                reporte
+                                                                                                                solo
+                                                                                                                se
+                                                                                                                puede
+                                                                                                                enviar
+                                                                                                                una
+                                                                                                                vez
+                                                                                                                que
+                                                                                                                la
+                                                                                                                muestra
+                                                                                                                esté
+                                                                                                                finalizada
+                                                                                                                o
+                                                                                                                entregada
+                                                                                                            </span>
+                                                                                                        </TooltipContent>
+                                                                                                    </Tooltip>
+                                                                                                </TooltipProvider>
+                                                                                            );
+                                                                                        })()}
+                                                                                    </DropdownMenuContent>
+                                                                                </DropdownMenu>
+                                                                            </div>
+                                                                        </TableCell>
+                                                                    </TableRow>
+                                                                );
+                                                            },
+                                                        )
+                                                    ) : (
+                                                        <TableRow>
+                                                            <TableCell
+                                                                colSpan={
+                                                                    isSelectionMode
+                                                                        ? 9
+                                                                        : 8
+                                                                }
+                                                                className="h-20 text-center text-sm text-muted-foreground/60"
+                                                            >
+                                                                No hay muestras
+                                                                asignadas que
+                                                                coincidan con
+                                                                los filtros.
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    )}
+                                                    {hasMore && (
                                                         <AssignmentTableSentinel
                                                             priorityId={
                                                                 priority.id
@@ -2724,8 +2838,13 @@ export default function MyAssignmentsIndex({
                                                                 totalSpecimens
                                                             }
                                                             visibleCount={
-                                                                visibleLimit
+                                                                loadedCount
                                                             }
+                                                            isLoading={Boolean(
+                                                                loadingMoreByPriority[
+                                                                    priority.id
+                                                                ],
+                                                            )}
                                                             onLoadMore={
                                                                 handleLoadMore
                                                             }
@@ -2736,14 +2855,15 @@ export default function MyAssignmentsIndex({
                                                             }
                                                         />
                                                     )}
-                                            </TableBody>
-                                        </Table>
+                                                </TableBody>
+                                            </Table>
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
-                        );
-                    })}
-                </div>
+                            );
+                        })}
+                    </div>
+                </Deferred>
             </div>
 
             <SpecimenViewSheet
@@ -2788,7 +2908,7 @@ export default function MyAssignmentsIndex({
             <SpecimenCollaboratorSheet
                 specimen={
                     selectedSpecimenForCollaborator
-                        ? specimens.find(
+                        ? allLoadedSpecimens.find(
                               (s) =>
                                   s.id === selectedSpecimenForCollaborator.id,
                           ) || selectedSpecimenForCollaborator

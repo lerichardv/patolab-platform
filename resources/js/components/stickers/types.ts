@@ -27,9 +27,15 @@ export interface StickerProgressSheetProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     initialType?: StickerType;
+    specimenId?: number;
     specimenIds?: number[];
+    cuttingId?: number;
     cuttingIds?: number[];
-    cuttingsAvailable?: Array<{ id: number; code?: { code: string } | string }>;
+    cuttingsAvailable?: Array<{
+        id: number;
+        code?: { code: string } | string;
+        description?: string;
+    }>;
     previewSpecimens?: StickerPreviewItem[];
     previewCuttings?: CassettePreviewItem[];
     title?: string;

@@ -55,6 +55,9 @@ interface Props {
     onAssignCollaboratorClick?: () => void;
 }
 
+// In-memory cache for fast instant rendering on re-open or specimen switching
+const specimenViewCache = new Map<number, any>();
+
 export default function SpecimenViewSheet({
     specimenId: initialSpecimenId,
     specimen: initialSpecimen,
@@ -71,7 +74,36 @@ export default function SpecimenViewSheet({
 
     const targetId = initialSpecimenId || initialSpecimen?.id;
 
-    const [fetchedSpecimen, setFetchedSpecimen] = useState<any | null>(null);
+    const [prevTargetId, setPrevTargetId] = useState(targetId);
+    const [fetchedSpecimen, setFetchedSpecimen] = useState<any | null>(() => {
+        if (targetId && specimenViewCache.has(targetId)) {
+            return specimenViewCache.get(targetId);
+        }
+
+        return null;
+    });
+
+    if (prevTargetId !== targetId) {
+        setPrevTargetId(targetId);
+        setFetchedSpecimen(
+            targetId && specimenViewCache.has(targetId)
+                ? specimenViewCache.get(targetId)
+                : null,
+        );
+    }
+
+    const specimen = useMemo(() => {
+        if (fetchedSpecimen) {
+            return fetchedSpecimen;
+        }
+
+        if (initialSpecimen) {
+            return initialSpecimen;
+        }
+
+        return null;
+    }, [initialSpecimen, fetchedSpecimen]);
+
     const loading = Boolean(open && targetId && !fetchedSpecimen);
 
     useEffect(() => {
@@ -93,6 +125,7 @@ export default function SpecimenViewSheet({
                 })
                 .then((data) => {
                     if (isMounted) {
+                        specimenViewCache.set(targetId, data);
                         setFetchedSpecimen(data);
                     }
                 })
@@ -105,21 +138,8 @@ export default function SpecimenViewSheet({
 
         return () => {
             isMounted = false;
-            setFetchedSpecimen(null);
         };
     }, [open, targetId]);
-
-    const specimen = useMemo(() => {
-        if (fetchedSpecimen) {
-            return fetchedSpecimen;
-        }
-
-        if (initialSpecimen) {
-            return initialSpecimen;
-        }
-
-        return null;
-    }, [initialSpecimen, fetchedSpecimen]);
 
     const [copied, setCopied] = useState(false);
     const [copiedGroup, setCopiedGroup] = useState(false);
@@ -524,7 +544,7 @@ export default function SpecimenViewSheet({
                             {specimen?.id && (
                                 <StickerPrintDropdown
                                     specimenId={specimen.id}
-                                    cuttingsAvailable={specimen.cuttings || []}
+                                    cuttingsAvailable={specimen.cuttings}
                                     variant="outline"
                                     className="flex items-center gap-2"
                                 />
@@ -1133,7 +1153,9 @@ export default function SpecimenViewSheet({
                                         )}
                                 </div>
                                 <Separator />
-                                {loading ? (
+                                {loading &&
+                                (!specimen.users ||
+                                    specimen.users.length === 0) ? (
                                     <div className="space-y-3">
                                         <Skeleton className="h-8 w-full" />
                                         <Skeleton className="h-8 w-full" />
@@ -1303,7 +1325,9 @@ export default function SpecimenViewSheet({
                                         )}
                                 </div>
                                 <Separator />
-                                {loading ? (
+                                {loading &&
+                                (!specimen.collaborators ||
+                                    specimen.collaborators.length === 0) ? (
                                     <div className="space-y-3">
                                         <Skeleton className="h-8 w-full" />
                                         <Skeleton className="h-8 w-full" />
@@ -1454,7 +1478,9 @@ export default function SpecimenViewSheet({
                                     Órdenes de Trabajo
                                 </h3>
                                 <Separator />
-                                {loading ? (
+                                {loading &&
+                                !specimen.work_orders &&
+                                !specimen.workOrders ? (
                                     <div className="space-y-3">
                                         <Skeleton className="h-12 w-full" />
                                         <Skeleton className="h-12 w-full" />

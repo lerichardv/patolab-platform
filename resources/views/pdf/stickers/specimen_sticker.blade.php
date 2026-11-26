@@ -72,6 +72,27 @@
             text-align: right;
             text-transform: uppercase;
             z-index: 10;
+            white-space: nowrap;
+        }
+
+        .cutting-badge.len-1 {
+            font-size: 11.5pt;
+            letter-spacing: 0;
+        }
+
+        .cutting-badge.len-2 {
+            font-size: 9pt;
+            letter-spacing: -0.2px;
+        }
+
+        .cutting-badge.len-3 {
+            font-size: 7.5pt;
+            letter-spacing: -0.3px;
+        }
+
+        .cutting-badge.len-4 {
+            font-size: 6.5pt;
+            letter-spacing: -0.35px;
         }
 
         /* Top Block: 4 Lines */
@@ -87,10 +108,10 @@
         }
 
         .line-lab {
-            font-size: 5.9pt;
+            font-size: 5.7pt;
             font-weight: bold;
             line-height: 1.0;
-            letter-spacing: -0.15px;
+            letter-spacing: -0.2px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -99,8 +120,21 @@
             text-transform: uppercase;
         }
 
-        .has-cutting .line-lab {
+        .has-cutting .line-lab,
+        .has-cutting-1 .line-lab {
             max-width: 0.77in;
+        }
+
+        .has-cutting-2 .line-lab {
+            max-width: 0.73in;
+        }
+
+        .has-cutting-3 .line-lab {
+            max-width: 0.69in;
+        }
+
+        .has-cutting-4 .line-lab {
+            max-width: 0.65in;
         }
 
         .line-biopsy {
@@ -195,12 +229,16 @@
 </head>
 <body>
     @foreach ($labels as $label)
+        @php
+            $rawCutting = trim((string) ($label['cutting_code'] ?? ''));
+            $cLen = !empty($rawCutting) ? min(max(mb_strlen($rawCutting), 1), 4) : 0;
+        @endphp
         <div class="sticker-page">
-            @if (!empty($label['cutting_code']))
-                <div class="cutting-badge">{{ strtoupper($label['cutting_code']) }}</div>
+            @if (!empty($rawCutting))
+                <div class="cutting-badge len-{{ $cLen }}">{{ strtoupper($rawCutting) }}</div>
             @endif
 
-            <div class="top-block {{ !empty($label['cutting_code']) ? 'has-cutting' : '' }}">
+            <div class="top-block {{ $cLen > 0 ? 'has-cutting has-cutting-' . $cLen : '' }}">
                 <div class="line-lab">{{ $label['laboratory_name'] ?? 'Laboratorio Patolab' }}</div>
                 @if (!empty($label['biopsy_number']))
                     <div class="line-biopsy">{{ $label['biopsy_number'] }}</div>

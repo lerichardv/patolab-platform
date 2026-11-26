@@ -1,25 +1,12 @@
 import { Head, router, usePage, Deferred } from '@inertiajs/react';
 import axios from 'axios';
 import {
-    formatDistanceToNow,
-    add,
-    isPast,
-    isToday,
-    format,
-    startOfWeek,
-    endOfWeek,
-} from 'date-fns';
-import { es } from 'date-fns/locale';
-import {
     Plus,
     Microscope,
-    Edit2,
     Trash2,
     Tag,
     CalendarClock,
     FileText,
-    ExternalLink,
-    MoreVertical,
     UserPlus,
     ChevronDown,
     Layers,
@@ -27,20 +14,20 @@ import {
     Filter,
     Search,
     Ban,
-    AlertCircle,
-    RotateCcw,
     RotateCw,
     ArrowUp,
     ArrowDown,
-    Loader2,
+    X,
 } from 'lucide-react';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { toast } from 'sonner';
-import { destroy as destroySpecimen } from '@/actions/App/Http/Controllers/SpecimenController';
+import {
+    destroy as destroySpecimen,
+    loadMore as loadMoreSpecimens,
+} from '@/actions/App/Http/Controllers/SpecimenController';
 import CancelSpecimenDialog from '@/components/cancel-specimen-dialog';
 import {
     DateRangePicker,
-    getCookie,
     setCookie,
     getLast2WeeksRange,
 } from '@/components/date-range-picker';
@@ -88,7 +75,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { cn, matchesAnySearch, matchesSearch } from '@/lib/utils';
+import { cn, matchesSearch } from '@/lib/utils';
 import {
     getSpecimenDueDate,
     getSpecimenDueDateInfo,
@@ -139,15 +126,26 @@ export interface Specimen {
     delivery_date_intern_quantity?: number | null;
 }
 
+export interface PriorityPagination {
+    current_page: number;
+    per_page: number;
+    total: number;
+    has_more: boolean;
+    next_page: number | null;
+}
+
 export interface Priority {
     id: number;
     name: string;
     color: string;
+    order?: number;
     specimens: Specimen[];
+    pagination?: PriorityPagination;
 }
 
 interface Props {
     priorities?: Priority[];
+    availableGroups?: Array<{ id: number; name: string }>;
     specimenTypes: any[];
     examinations: any[];
     pathologists?: any[];
@@ -162,10 +160,14 @@ interface Props {
     products?: any[];
     filters: {
         status?: string[];
-        specimen_type_id?: string;
-        examination_id?: string;
+        specimen_type_id?: string | string[];
+        examination_id?: string | string[];
         date_from?: string;
         date_to?: string;
+        search?: string | null;
+        group_id?: string;
+        expired_only?: boolean;
+        sort_order?: 'asc' | 'desc';
     };
 }
 
@@ -214,6 +216,7 @@ export const deduplicateSpecimens = (
 
 export default function SpecimensIndex({
     priorities: initialPriorities,
+    availableGroups: initialAvailableGroups = [],
     specimenTypes,
     examinations,
     categories,
@@ -246,6 +249,10 @@ export default function SpecimensIndex({
     const [priorities, setPriorities] = useState<Priority[]>(() =>
         deduplicateSpecimens(initialPriorities || []),
     );
+    const [loadingMoreByPriority, setLoadingMoreByPriority] = useState<
+        Record<number, boolean>
+    >({});
+    const loadingMoreIdsRef = useRef<Set<number>>(new Set());
     const [isReloading, setIsReloading] = useState(false);
     const lastReloadTimeRef = useRef<number>(Date.now());
 
@@ -253,7 +260,7 @@ export default function SpecimensIndex({
         setIsReloading(true);
         lastReloadTimeRef.current = Date.now();
         router.reload({
-            only: ['priorities'],
+            only: ['priorities', 'availableGroups'],
             onFinish: () => setIsReloading(false),
         });
     }, []);
@@ -351,33 +358,25 @@ export default function SpecimensIndex({
         }),
     );
 
-    const [selectedGroupId, setSelectedGroupId] = useState<string>('all');
+    const [selectedGroupId, setSelectedGroupId] = useState<string>(
+        () => filters.group_id || 'all',
+    );
     const [isGroupFilterOpen, setIsGroupFilterOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState(() => {
         if (typeof window !== 'undefined') {
             const urlParams = new URLSearchParams(window.location.search);
-            return urlParams.get('search') || (filters as any)?.search || '';
+
+            return urlParams.get('search') || filters.search || '';
         }
-        return (filters as any)?.search || '';
+
+        return filters.search || '';
     });
-    const [visibleCounts, setVisibleCounts] = useState<Record<number, number>>(
-        {},
+
+    const [showExpiredOnly, setShowExpiredOnly] = useState<boolean>(() =>
+        Boolean(filters.expired_only),
     );
-
-    const handleLoadMore = (priorityId: number) => {
-        setVisibleCounts((prev) => {
-            const current = prev[priorityId] || 25;
-
-            return {
-                ...prev,
-                [priorityId]: current + 25,
-            };
-        });
-    };
-
-    const [showExpiredOnly, setShowExpiredOnly] = useState(false);
     const [dueDateSortOrder, setDueDateSortOrder] = useState<'asc' | 'desc'>(
-        'desc',
+        () => (filters.sort_order === 'asc' ? 'asc' : 'desc'),
     );
 
     const parseInitialIds = (rawFilter: any, allItems: any[]): string[] => {
@@ -426,6 +425,214 @@ export default function SpecimensIndex({
 
                   return typeId && selectedSpecimenTypeIds.includes(typeId);
               });
+
+    const buildServerParams = useCallback(
+        (overrides: Record<string, any> = {}) => {
+            const typeParam =
+                selectedSpecimenTypeIds.length === specimenTypes.length
+                    ? 'all'
+                    : selectedSpecimenTypeIds.length === 0
+                      ? 'none'
+                      : selectedSpecimenTypeIds;
+
+            const examParam =
+                selectedExaminationIds.length === examinations.length
+                    ? 'all'
+                    : selectedExaminationIds.length === 0
+                      ? 'none'
+                      : selectedExaminationIds;
+
+            const trimmedSearch = searchQuery.trim();
+            const searchParam =
+                trimmedSearch.length >= 4 ? trimmedSearch : undefined;
+
+            const baseParams: Record<string, any> = {
+                status: selectedStatuses,
+                specimen_type_id: typeParam,
+                examination_id: examParam,
+                date_from: dateRange.from,
+                date_to: dateRange.to,
+                group_id: selectedGroupId,
+                expired_only: showExpiredOnly ? 1 : 0,
+                sort_order: dueDateSortOrder,
+                ...(searchParam ? { search: searchParam } : {}),
+            };
+
+            const merged = { ...baseParams, ...overrides };
+
+            if (merged.search === undefined || merged.search === '') {
+                delete merged.search;
+            }
+
+            return merged;
+        },
+        [
+            selectedSpecimenTypeIds,
+            specimenTypes.length,
+            selectedExaminationIds,
+            examinations.length,
+            searchQuery,
+            selectedStatuses,
+            dateRange.from,
+            dateRange.to,
+            selectedGroupId,
+            showExpiredOnly,
+            dueDateSortOrder,
+        ],
+    );
+
+    const applyServerFilters = useCallback(
+        (overrides: Record<string, any> = {}) => {
+            router.get('/specimens', buildServerParams(overrides), {
+                preserveState: true,
+                replace: true,
+                only: ['priorities', 'availableGroups', 'filters'],
+            });
+        },
+        [buildServerParams],
+    );
+
+    const applyServerFiltersRef = useRef(applyServerFilters);
+    useEffect(() => {
+        applyServerFiltersRef.current = applyServerFilters;
+    }, [applyServerFilters]);
+
+    const activeServerSearchRef = useRef<string>(
+        filters.search && filters.search.trim().length >= 4
+            ? filters.search.trim()
+            : '',
+    );
+
+    const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const flushSearchNow = useCallback((value: string) => {
+        if (searchTimeoutRef.current) {
+            clearTimeout(searchTimeoutRef.current);
+            searchTimeoutRef.current = null;
+        }
+
+        const trimmed = value.trim();
+
+        if (trimmed.length >= 4) {
+            if (trimmed !== activeServerSearchRef.current) {
+                activeServerSearchRef.current = trimmed;
+                applyServerFiltersRef.current({ search: trimmed });
+            }
+        } else if (activeServerSearchRef.current !== '') {
+            activeServerSearchRef.current = '';
+            applyServerFiltersRef.current({ search: undefined });
+        }
+    }, []);
+
+    useEffect(() => {
+        const trimmed = searchQuery.trim();
+
+        if (trimmed.length >= 4) {
+            if (trimmed !== activeServerSearchRef.current) {
+                if (searchTimeoutRef.current) {
+                    clearTimeout(searchTimeoutRef.current);
+                }
+
+                searchTimeoutRef.current = setTimeout(() => {
+                    activeServerSearchRef.current = trimmed;
+                    applyServerFiltersRef.current({ search: trimmed });
+                }, 350);
+            }
+        } else {
+            if (searchTimeoutRef.current) {
+                clearTimeout(searchTimeoutRef.current);
+                searchTimeoutRef.current = null;
+            }
+
+            if (activeServerSearchRef.current !== '') {
+                activeServerSearchRef.current = '';
+                applyServerFiltersRef.current({ search: undefined });
+            }
+        }
+
+        return () => {
+            if (searchTimeoutRef.current) {
+                clearTimeout(searchTimeoutRef.current);
+                searchTimeoutRef.current = null;
+            }
+        };
+    }, [searchQuery]);
+
+    const handleLoadMore = useCallback(
+        async (priorityId: number) => {
+            const targetPriority = priorities.find((p) => p.id === priorityId);
+            const pagination = targetPriority?.pagination;
+
+            if (
+                !pagination?.has_more ||
+                !pagination.next_page ||
+                loadingMoreIdsRef.current.has(priorityId)
+            ) {
+                return;
+            }
+
+            loadingMoreIdsRef.current.add(priorityId);
+            setLoadingMoreByPriority((prev) => ({
+                ...prev,
+                [priorityId]: true,
+            }));
+
+            try {
+                const response = await axios.get(loadMoreSpecimens.url(), {
+                    params: {
+                        ...buildServerParams(),
+                        priority_id: priorityId,
+                        page: pagination.next_page,
+                        per_page: pagination.per_page || 25,
+                    },
+                });
+
+                const incomingSpecimens: Specimen[] =
+                    response.data?.specimens || [];
+                const nextPagination = response.data?.pagination;
+
+                setPriorities((prev) => {
+                    const seenIds = new Set<number>();
+                    prev.forEach((p) => {
+                        if (p.id !== priorityId) {
+                            (p.specimens || []).forEach((s) =>
+                                seenIds.add(s.id),
+                            );
+                        }
+                    });
+
+                    return prev.map((p) => {
+                        if (p.id !== priorityId) {
+                            return p;
+                        }
+
+                        const existingIds = new Set(
+                            (p.specimens || []).map((s) => s.id),
+                        );
+                        const appended = incomingSpecimens.filter(
+                            (s) => !existingIds.has(s.id) && !seenIds.has(s.id),
+                        );
+
+                        return {
+                            ...p,
+                            specimens: [...(p.specimens || []), ...appended],
+                            pagination: nextPagination || p.pagination,
+                        };
+                    });
+                });
+            } catch (error) {
+                console.error('Error loading more specimens:', error);
+                toast.error('Error al cargar más muestras');
+            } finally {
+                loadingMoreIdsRef.current.delete(priorityId);
+                setLoadingMoreByPriority((prev) => ({
+                    ...prev,
+                    [priorityId]: false,
+                }));
+            }
+        },
+        [priorities, buildServerParams],
+    );
 
     const handleSpecimenTypeSelectionChange = (nextTypeIds: string[]) => {
         setSelectedSpecimenTypeIds(nextTypeIds);
@@ -487,29 +694,14 @@ export default function SpecimensIndex({
                   ? 'none'
                   : nextExamIds;
 
-        router.get(
-            '/specimens',
-            {
-                ...filters,
-                specimen_type_id: typeParam,
-                examination_id: examParam,
-            },
-            {
-                preserveState: true,
-                replace: true,
-            },
-        );
+        applyServerFilters({
+            specimen_type_id: typeParam,
+            examination_id: examParam,
+        });
     };
 
     const handleExaminationSelectionChange = (nextExamIds: string[]) => {
         setSelectedExaminationIds(nextExamIds);
-
-        const typeParam =
-            selectedSpecimenTypeIds.length === specimenTypes.length
-                ? 'all'
-                : selectedSpecimenTypeIds.length === 0
-                  ? 'none'
-                  : selectedSpecimenTypeIds;
 
         const examParam =
             nextExamIds.length === examinations.length
@@ -518,186 +710,31 @@ export default function SpecimensIndex({
                   ? 'none'
                   : nextExamIds;
 
-        router.get(
-            '/specimens',
-            {
-                ...filters,
-                specimen_type_id: typeParam,
-                examination_id: examParam,
-            },
-            {
-                preserveState: true,
-                replace: true,
-            },
-        );
+        applyServerFilters({
+            examination_id: examParam,
+        });
     };
 
     const availableGroups = useMemo(() => {
-        const groupsMap = new Map<string, { id: string; name: string }>();
-        priorities.forEach((priority) => {
-            priority.specimens?.forEach((specimen) => {
-                const matchesStatus = selectedStatuses.includes(
-                    specimen.status,
-                );
-                const specDateStr = format(
-                    new Date(specimen.created_at),
-                    'yyyy-MM-dd',
-                );
-                const matchesDate =
-                    (!dateRange.from || specDateStr >= dateRange.from) &&
-                    (!dateRange.to || specDateStr <= dateRange.to);
-
-                if (matchesStatus && matchesDate && specimen.group) {
-                    groupsMap.set(specimen.group.id.toString(), {
-                        id: specimen.group.id.toString(),
-                        name: specimen.group.name,
-                    });
-                }
-            });
-        });
-
-        return Array.from(groupsMap.values());
-    }, [priorities, selectedStatuses, dateRange]);
+        return (initialAvailableGroups || []).map((g) => ({
+            id: g.id.toString(),
+            name: g.name,
+        }));
+    }, [initialAvailableGroups]);
 
     useEffect(() => {
         if (
             selectedGroupId !== 'all' &&
+            availableGroups.length > 0 &&
             !availableGroups.some((g) => g.id === selectedGroupId)
         ) {
             setSelectedGroupId('all');
         }
     }, [availableGroups, selectedGroupId]);
 
-    const filteredPriorities = useMemo(() => {
-        return priorities.map((priority) => {
-            const filteredSpecimens = (priority.specimens || []).filter(
-                (specimen) => {
-                    const matchesStatus = selectedStatuses.includes(
-                        specimen.status,
-                    );
-
-                    const specDateStr = format(
-                        new Date(specimen.created_at),
-                        'yyyy-MM-dd',
-                    );
-                    const matchesDate =
-                        (!dateRange.from || specDateStr >= dateRange.from) &&
-                        (!dateRange.to || specDateStr <= dateRange.to);
-
-                    const matchesGroup =
-                        selectedGroupId === 'all' ||
-                        specimen.group_id?.toString() === selectedGroupId;
-
-                    const invoice = specimen.group?.invoice
-                        ? specimen.group.invoice
-                        : specimen.invoice_relation;
-
-                    const matchesSearch = matchesAnySearch(
-                        [
-                            specimen.sequence_code,
-                            specimen.id,
-                            specimen.customer_relation?.name,
-                            specimen.customer_relation?.id_number,
-                            invoice?.individual_customer?.name,
-                            invoice?.individualCustomer?.name,
-                            invoice?.individual_customer?.id_number,
-                            invoice?.individualCustomer?.id_number,
-                            invoice?.full_invoice_number,
-                            invoice?.invoice_number,
-                        ],
-                        searchQuery,
-                    );
-
-                    const specimenTypeId =
-                        specimen.specimen_type || specimen.type?.id;
-                    const matchesSpecimenType =
-                        selectedSpecimenTypeIds.length ===
-                            specimenTypes.length ||
-                        (specimenTypeId &&
-                            selectedSpecimenTypeIds.includes(
-                                specimenTypeId.toString(),
-                            ));
-
-                    const examId =
-                        specimen.specimen_type_examination ||
-                        specimen.examination?.id;
-                    const matchesExamination =
-                        selectedExaminationIds.length === examinations.length ||
-                        (examId &&
-                            selectedExaminationIds.includes(examId.toString()));
-
-                    const dueInfo = getDueDateInfo(specimen);
-                    const isExpired = !!(
-                        dueInfo &&
-                        dueInfo.isExpired &&
-                        !['finalized', 'delivered', 'cancelled'].includes(
-                            specimen.status,
-                        )
-                    );
-                    const matchesExpired = !showExpiredOnly || isExpired;
-
-                    return (
-                        matchesStatus &&
-                        matchesDate &&
-                        matchesGroup &&
-                        matchesSearch &&
-                        matchesSpecimenType &&
-                        matchesExamination &&
-                        matchesExpired
-                    );
-                },
-            );
-
-            // Pre-calculate due dates once for sorting instead of inside comparator
-            const specimensWithDates = filteredSpecimens.map((s) => ({
-                specimen: s,
-                dueTime: getDueDate(s).getTime(),
-            }));
-
-            specimensWithDates.sort((a, b) => {
-                return dueDateSortOrder === 'asc'
-                    ? a.dueTime - b.dueTime
-                    : b.dueTime - a.dueTime;
-            });
-
-            return {
-                ...priority,
-                specimens: specimensWithDates.map((item) => item.specimen),
-            };
-        });
-    }, [
-        priorities,
-        selectedStatuses,
-        dateRange,
-        selectedGroupId,
-        searchQuery,
-        selectedSpecimenTypeIds,
-        selectedExaminationIds,
-        showExpiredOnly,
-        dueDateSortOrder,
-        specimenTypes,
-        examinations,
-    ]);
-
-    useEffect(() => {
-        setVisibleCounts({});
-    }, [
-        searchQuery,
-        selectedStatuses,
-        dateRange,
-        selectedGroupId,
-        selectedSpecimenTypeIds,
-        selectedExaminationIds,
-        dueDateSortOrder,
-        showExpiredOnly,
-    ]);
-
     const visibleSpecimenIds = useMemo(
-        () =>
-            filteredPriorities.flatMap((p) =>
-                (p.specimens || []).map((s) => s.id),
-            ),
-        [filteredPriorities],
+        () => priorities.flatMap((p) => (p.specimens || []).map((s) => s.id)),
+        [priorities],
     );
 
     const isAllVisibleSelected =
@@ -809,6 +846,22 @@ export default function SpecimensIndex({
                 parseInitialIds(filters.examination_id, examinations),
             );
         }
+
+        if (filters.group_id !== undefined) {
+            setSelectedGroupId(filters.group_id || 'all');
+        }
+
+        if (filters.expired_only !== undefined) {
+            setShowExpiredOnly(Boolean(filters.expired_only));
+        }
+
+        if (filters.sort_order !== undefined) {
+            setDueDateSortOrder(filters.sort_order === 'asc' ? 'asc' : 'desc');
+        }
+
+        const serverSearch = (filters.search || '').trim();
+        activeServerSearchRef.current =
+            serverSearch.length >= 4 ? serverSearch : '';
     }, [filters, specimenTypes, examinations]);
 
     const findSpecimenById = (id: number): Specimen | null => {
@@ -1205,17 +1258,9 @@ export default function SpecimensIndex({
                                                     );
                                                 }
 
-                                                router.get(
-                                                    '/specimens',
-                                                    {
-                                                        ...filters,
-                                                        status: nextStatuses,
-                                                    },
-                                                    {
-                                                        preserveState: true,
-                                                        replace: true,
-                                                    },
-                                                );
+                                                applyServerFilters({
+                                                    status: nextStatuses,
+                                                });
                                             }}
                                             className="cursor-pointer font-medium transition-colors hover:text-primary"
                                         >
@@ -1266,17 +1311,9 @@ export default function SpecimensIndex({
                                                             );
                                                         }
 
-                                                        router.get(
-                                                            '/specimens',
-                                                            {
-                                                                ...filters,
-                                                                status: nextStatuses,
-                                                            },
-                                                            {
-                                                                preserveState: true,
-                                                                replace: true,
-                                                            },
-                                                        );
+                                                        applyServerFilters({
+                                                            status: nextStatuses,
+                                                        });
                                                     }}
                                                 >
                                                     <Checkbox
@@ -1347,6 +1384,9 @@ export default function SpecimensIndex({
                                                 onSelect={() => {
                                                     setSelectedGroupId('all');
                                                     setIsGroupFilterOpen(false);
+                                                    applyServerFilters({
+                                                        group_id: 'all',
+                                                    });
                                                 }}
                                             >
                                                 <Check
@@ -1371,6 +1411,9 @@ export default function SpecimensIndex({
                                                         setIsGroupFilterOpen(
                                                             false,
                                                         );
+                                                        applyServerFilters({
+                                                            group_id: group.id,
+                                                        });
                                                     }}
                                                 >
                                                     <Check
@@ -1397,18 +1440,10 @@ export default function SpecimensIndex({
                             value={dateRange}
                             onChange={(range) => {
                                 setDateRange(range);
-                                router.get(
-                                    '/specimens',
-                                    {
-                                        ...filters,
-                                        date_from: range.from,
-                                        date_to: range.to,
-                                    },
-                                    {
-                                        preserveState: true,
-                                        replace: true,
-                                    },
-                                );
+                                applyServerFilters({
+                                    date_from: range.from,
+                                    date_to: range.to,
+                                });
                             }}
                         />
 
@@ -1438,6 +1473,12 @@ export default function SpecimensIndex({
                                         }),
                                     );
                                 }
+
+                                activeServerSearchRef.current = '';
+                                setSearchQuery('');
+                                setSelectedGroupId('all');
+                                setShowExpiredOnly(false);
+                                setDueDateSortOrder('desc');
 
                                 router.get(
                                     '/specimens',
@@ -1510,17 +1551,43 @@ export default function SpecimensIndex({
                         )}
                     </div>
                 </div>{' '}
-                <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-start">
                     {/* Buscador */}
-                    <div className="relative w-full shrink-0 sm:w-72">
-                        <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                            type="text"
-                            placeholder="Buscar por código, cliente o RTN..."
-                            className="h-10 w-full bg-card pl-9"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                        />
+                    <div className="flex w-full shrink-0 flex-col gap-1 sm:w-72">
+                        <div className="relative w-full">
+                            <Search className="absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                type="text"
+                                placeholder="Buscar por código, cliente o RTN..."
+                                className="h-10 w-full bg-card pr-9 pl-9"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        flushSearchNow(searchQuery);
+                                    }
+                                }}
+                            />
+                            {searchQuery && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSearchQuery('');
+                                        flushSearchNow('');
+                                    }}
+                                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+                                    title="Limpiar búsqueda"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            )}
+                        </div>
+                        {searchQuery.trim().length > 0 &&
+                            searchQuery.trim().length < 4 && (
+                                <p className="text-xs text-muted-foreground">
+                                    Ingrese al menos 4 caracteres para buscar
+                                </p>
+                            )}
                     </div>
 
                     {/* Filtro de Tipo de Muestra (Popover Múltiple) */}
@@ -1729,7 +1796,9 @@ export default function SpecimensIndex({
                     <div
                         className="flex h-10 w-full shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border bg-card px-3 transition-colors select-none hover:bg-accent/50 sm:w-auto sm:justify-start"
                         onClick={() => {
-                            setShowExpiredOnly((prev) => !prev);
+                            const next = !showExpiredOnly;
+                            setShowExpiredOnly(next);
+                            applyServerFilters({ expired_only: next ? 1 : 0 });
                         }}
                     >
                         <span className="text-sm font-medium">
@@ -1739,6 +1808,9 @@ export default function SpecimensIndex({
                             checked={showExpiredOnly}
                             onCheckedChange={(checked) => {
                                 setShowExpiredOnly(checked);
+                                applyServerFilters({
+                                    expired_only: checked ? 1 : 0,
+                                });
                             }}
                             onClick={(e) => e.stopPropagation()}
                         />
@@ -1748,9 +1820,10 @@ export default function SpecimensIndex({
                     <div
                         className="flex h-10 w-full shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border bg-card px-3 transition-colors select-none hover:bg-accent/50 sm:w-auto sm:justify-start"
                         onClick={() => {
-                            setDueDateSortOrder((prev) =>
-                                prev === 'asc' ? 'desc' : 'asc',
-                            );
+                            const next =
+                                dueDateSortOrder === 'asc' ? 'desc' : 'asc';
+                            setDueDateSortOrder(next);
+                            applyServerFilters({ sort_order: next });
                         }}
                     >
                         <span className="text-sm font-medium">
@@ -2039,14 +2112,16 @@ export default function SpecimensIndex({
                         </div>
                     </div>
                 )}
-                <Deferred data="priorities" fallback={<KanbanBoardSkeleton />}>
+                <Deferred
+                    data={['priorities', 'availableGroups']}
+                    fallback={<KanbanBoardSkeleton />}
+                >
                     <KanbanBoard
                         priorities={priorities}
                         setPriorities={setPriorities}
-                        filteredPriorities={filteredPriorities}
                         initialPriorities={initialPriorities || []}
                         deduplicateSpecimens={deduplicateSpecimens}
-                        visibleCounts={visibleCounts}
+                        loadingMoreByPriority={loadingMoreByPriority}
                         auth={auth}
                         isSelectionMode={isSelectionMode}
                         selectedIds={selectedIds}

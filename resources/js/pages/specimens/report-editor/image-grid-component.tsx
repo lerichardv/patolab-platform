@@ -1,5 +1,7 @@
 import type { DropResult } from '@hello-pangea/dnd';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
+import { GapCursor } from '@tiptap/pm/gapcursor';
+import { Selection } from '@tiptap/pm/state';
 import { NodeViewWrapper, NodeViewContent } from '@tiptap/react';
 import {
     LayoutGrid,
@@ -447,6 +449,65 @@ export default function ImageGridComponent({
         document.addEventListener('touchend', handleEnd);
     };
 
+    const placeCursorAfterGallery = () => {
+        const pos = getPos();
+
+        if (pos === undefined) {
+            return;
+        }
+
+        const liveNode = editor.state.doc.nodeAt(pos);
+
+        if (!liveNode) {
+            return;
+        }
+
+        const afterPos = pos + liveNode.nodeSize;
+        const doc = editor.state.doc;
+
+        if (afterPos < doc.content.size) {
+            const nextNode = doc.resolve(afterPos).nodeAfter;
+
+            if (nextNode && nextNode.isTextblock) {
+                editor
+                    .chain()
+                    .focus()
+                    .setTextSelection(afterPos + 1)
+                    .run();
+
+                return;
+            }
+        }
+
+        const $afterPos = doc.resolve(Math.min(afterPos, doc.content.size));
+
+        try {
+            editor
+                .chain()
+                .focus()
+                .command(({ tr }: any) => {
+                    tr.setSelection(new GapCursor($afterPos));
+
+                    return true;
+                })
+                .run();
+        } catch {
+            const sel = Selection.near($afterPos, 1);
+
+            if (sel) {
+                editor
+                    .chain()
+                    .focus()
+                    .command(({ tr }: any) => {
+                        tr.setSelection(sel);
+
+                        return true;
+                    })
+                    .run();
+            }
+        }
+    };
+
     const handleSelectGrid = (e: React.MouseEvent) => {
         const pos = getPos();
 
@@ -457,8 +518,20 @@ export default function ImageGridComponent({
                 target.closest('button') ||
                 target.closest('[role="dialog"]') ||
                 target.closest('input') ||
-                target.closest('[data-type="dialog"]')
+                target.closest('[data-type="dialog"]') ||
+                target.closest('.cursor-ew-resize') ||
+                isResizing
             ) {
+                return;
+            }
+
+            const rect = containerRef.current?.getBoundingClientRect();
+
+            if (rect && e.clientX >= rect.right - 36) {
+                e.preventDefault();
+                e.stopPropagation();
+                placeCursorAfterGallery();
+
                 return;
             }
 
@@ -760,6 +833,22 @@ export default function ImageGridComponent({
                         </div>
                     )}
                 </>
+            )}
+
+            {/* Right-side text cursor placement target */}
+            {isEditable && (
+                <div
+                    data-testid="gallery-cursor-target-right"
+                    className="group/cursor absolute top-0 -right-3 bottom-0 z-20 flex w-6 cursor-text items-center justify-center"
+                    onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        placeCursorAfterGallery();
+                    }}
+                    title="Clic para colocar el cursor de texto después de la galería"
+                >
+                    <div className="h-4/5 w-[2px] rounded-full bg-indigo-500/0 transition-colors group-hover/cursor:bg-indigo-400/60" />
+                </div>
             )}
             {/* Gallery settings trigger button (visible on hover) */}
             {isEditable && currentImages.length > 0 && (

@@ -64,10 +64,34 @@ class ReportEditorController extends Controller
             return response()->json(['error' => 'Specimen report row not found'], 404);
         }
 
-        if ($field === 'sample_collection_date') {
-            if ($event === 'onConnect') {
+        if ($field === 'clinical_notes') {
+            if ($event === 'onConnect' || $event === 'create') {
+                $specimen = DB::table('specimen')->where('report_id', $reportId)->first();
+
                 return response()->json([
                     'document' => null,
+                    'content' => $specimen ? ($specimen->clinical_notes ?? '') : '',
+                ]);
+            }
+            if ($event === 'onChange') {
+                $htmlValue = $payload['html'] ?? '';
+                DB::table('specimen')
+                    ->where('report_id', $reportId)
+                    ->update(['clinical_notes' => $htmlValue, 'updated_at' => now()]);
+
+                return response()->json(['status' => 'success']);
+            }
+
+            return response()->json(['status' => 'ignored']);
+        }
+
+        if ($field === 'sample_collection_date') {
+            if ($event === 'onConnect') {
+                $specimen = DB::table('specimen')->where('report_id', $reportId)->first();
+
+                return response()->json([
+                    'document' => null,
+                    'content' => $specimen ? $specimen->sample_collection_date : '',
                 ]);
             }
             if ($event === 'create') {
@@ -95,6 +119,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => $report ? $report->finalization_date : '',
                 ]);
             }
             if ($event === 'create') {
@@ -118,8 +143,11 @@ class ReportEditorController extends Controller
 
         if ($field === 'status') {
             if ($event === 'onConnect') {
+                $specimen = DB::table('specimen')->where('report_id', $reportId)->first();
+
                 return response()->json([
                     'document' => null,
+                    'content' => $specimen ? $specimen->status : '',
                 ]);
             }
             if ($event === 'create') {
@@ -140,6 +168,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => 'idle',
                 ]);
             }
             if ($event === 'create') {
@@ -158,6 +187,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => '',
                 ]);
             }
             if ($event === 'create') {
@@ -176,6 +206,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => $report ? $report->sections_order : '[]',
                 ]);
             }
             if ($event === 'create') {
@@ -204,6 +235,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => $report ? $report->open_text_label : 'Texto Libre',
                 ]);
             }
             if ($event === 'create') {
@@ -235,6 +267,7 @@ class ReportEditorController extends Controller
             if ($event === 'onConnect') {
                 return response()->json([
                     'document' => null,
+                    'content' => $report ? $report->headings_toggles : '{}',
                 ]);
             }
             if ($event === 'create') {
@@ -295,11 +328,13 @@ class ReportEditorController extends Controller
 
                 return response()->json([
                     'document' => null,
+                    'content' => '',
                 ]);
             }
 
             return response()->json([
                 'document' => $report->$stateColumn ? $report->$stateColumn : null,
+                'content' => $normalized,
             ]);
         }
 
@@ -924,6 +959,7 @@ class ReportEditorController extends Controller
         $this->authorizeSpecimenAccess($specimen);
 
         $request->validate([
+            'clinical_notes' => 'nullable|string',
             'report_date' => 'nullable|string',
             'received_at' => 'nullable|string',
             'auto_received_at' => 'nullable|boolean',
@@ -959,6 +995,10 @@ class ReportEditorController extends Controller
 
         $hasGeneralAccess = $hasMacroAccess || $hasMicroAccess;
         $updateData = [];
+
+        if ($request->has('clinical_notes')) {
+            $specimen->update(['clinical_notes' => $request->input('clinical_notes')]);
+        }
 
         if ($request->has('auto_received_at')) {
             $autoReceivedAt = $request->boolean('auto_received_at');

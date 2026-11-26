@@ -11,12 +11,22 @@ import {
     Building2,
     Info,
     SlidersHorizontal,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Layers,
 } from 'lucide-react';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+} from '@/components/ui/popover';
 import {
     Select,
     SelectContent,
@@ -32,6 +42,7 @@ import {
     SheetHeader,
     SheetTitle,
 } from '@/components/ui/sheet';
+import { Skeleton } from '@/components/ui/skeleton';
 import LaboratorySheet from '@/pages/laboratories/laboratory-sheet';
 import StickerLivePreview from './sticker-live-preview';
 import type {
@@ -40,15 +51,31 @@ import type {
     StickerType,
 } from './types';
 
+const EMPTY_ARRAY: never[] = [];
+
+const getCuttingCode = (c: {
+    id: number;
+    code?: { code: string } | string;
+    description?: string;
+}): string => {
+    if (typeof c.code === 'object' && c.code !== null) {
+        return c.code.code || String(c.id);
+    }
+
+    return String(c.code || c.id);
+};
+
 export default function StickerProgressSheet({
     open,
     onOpenChange,
     initialType = 'muestra',
-    specimenIds = [],
-    cuttingIds = [],
-    cuttingsAvailable = [],
-    previewSpecimens = [],
-    previewCuttings = [],
+    specimenId,
+    specimenIds = EMPTY_ARRAY,
+    cuttingId,
+    cuttingIds = EMPTY_ARRAY,
+    cuttingsAvailable = EMPTY_ARRAY,
+    previewSpecimens = EMPTY_ARRAY,
+    previewCuttings = EMPTY_ARRAY,
     title,
     description,
     autoStart = false,
@@ -58,10 +85,51 @@ export default function StickerProgressSheet({
             ? 'muestra'
             : initialType;
 
+    const resolvedSpecimenIds = useMemo(() => {
+        if (specimenId) {
+            return [specimenId];
+        }
+
+        if (specimenIds && specimenIds.length > 0) {
+            return specimenIds;
+        }
+
+        return EMPTY_ARRAY;
+    }, [specimenId, specimenIds]);
+
+    const resolvedCuttingIds = useMemo(() => {
+        if (cuttingId) {
+            return [cuttingId];
+        }
+
+        if (cuttingIds && cuttingIds.length > 0) {
+            return cuttingIds;
+        }
+
+        return EMPTY_ARRAY;
+    }, [cuttingId, cuttingIds]);
+
     const [selectedType, setSelectedType] =
         useState<StickerType>(resolvedInitialType);
-    const [selectedCuttingCode, setSelectedCuttingCode] =
-        useState<string>('none');
+    const [selectedCuttingIds, setSelectedCuttingIds] = useState<number[]>([]);
+    const [customCuttingCode, setCustomCuttingCode] = useState<string>('');
+    const [isCuttingsPopoverOpen, setIsCuttingsPopoverOpen] = useState(false);
+    const [activePreviewIndex, setActivePreviewIndex] = useState(0);
+
+    // Self-fetching & Shadow loading state
+    const [fetchedCuttings, setFetchedCuttings] = useState<
+        Array<{
+            id: number;
+            code?: { code: string } | string;
+            description?: string;
+        }>
+    >([]);
+    const [fetchedSpecimenInfo, setFetchedSpecimenInfo] = useState<{
+        sequence_code?: string;
+        customer_name?: string;
+    } | null>(null);
+    const [isLoadingData, setIsLoadingData] = useState(false);
+
     const [status, setStatus] = useState<
         'idle' | 'generating' | 'completed' | 'error'
     >('idle');
@@ -81,6 +149,77 @@ export default function StickerProgressSheet({
     // Editable text fields for Specimen sticker
     const [biopsyNumber, setBiopsyNumber] = useState<string>('');
     const [markerName, setMarkerName] = useState<string>('');
+
+    // Synchronize form state on open transition
+    const [prevOpen, setPrevOpen] = useState(open);
+
+    if (prevOpen !== open) {
+        setPrevOpen(open);
+
+        if (open) {
+            setSelectedType(resolvedInitialType);
+            setStatus('idle');
+            setProgress(0);
+            setErrorMessage('');
+            setActivePreviewIndex(0);
+
+            if (pdfUrl) {
+                URL.revokeObjectURL(pdfUrl);
+                setPdfUrl(null);
+            }
+
+            const initialBiopsy = previewSpecimens[0]?.biopsy_number ?? '';
+            const initialMarker = previewSpecimens[0]?.marker_name ?? '';
+            const initialCutting = previewSpecimens[0]?.cutting_code ?? '';
+
+            setBiopsyNumber(initialBiopsy);
+            setMarkerName(initialMarker);
+
+            if (cuttingsAvailable && cuttingsAvailable.length > 0) {
+                if (initialCutting) {
+                    const matched = cuttingsAvailable.filter(
+                        (c) => getCuttingCode(c) === initialCutting,
+                    );
+
+                    if (matched.length > 0) {
+                        setSelectedCuttingIds(matched.map((m) => m.id));
+                        setCustomCuttingCode('');
+                    } else {
+                        setSelectedCuttingIds([]);
+                        setCustomCuttingCode(initialCutting);
+                    }
+                } else {
+                    setSelectedCuttingIds(cuttingsAvailable.map((c) => c.id));
+                    setCustomCuttingCode('');
+                }
+            } else {
+                setSelectedCuttingIds([]);
+                setCustomCuttingCode(initialCutting);
+            }
+        }
+    }
+
+    // Stable keys for dependency tracking
+    const specimenIdsKey = resolvedSpecimenIds.join(',');
+    const cuttingIdsKey = resolvedCuttingIds.join(',');
+    const cuttingsAvailableKey = useMemo(() => {
+        if (!cuttingsAvailable || cuttingsAvailable.length === 0) {
+            return '';
+        }
+
+        return cuttingsAvailable
+            .map((c) => `${c.id}:${getCuttingCode(c)}`)
+            .join(',');
+    }, [cuttingsAvailable]);
+
+    // Effective cuttings: uses non-empty prop if available, otherwise independently fetched cuttings
+    const effectiveCuttings = useMemo(() => {
+        if (cuttingsAvailable && cuttingsAvailable.length > 0) {
+            return cuttingsAvailable;
+        }
+
+        return fetchedCuttings;
+    }, [cuttingsAvailable, fetchedCuttings]);
 
     const triggerPrint = (urlToPrint?: string) => {
         const url = urlToPrint || pdfUrl;
@@ -154,14 +293,14 @@ export default function StickerProgressSheet({
                         })),
                         laboratory_name: labName,
                     };
-                } else if (cuttingIds.length > 0) {
+                } else if (resolvedCuttingIds.length > 0) {
                     payload = {
-                        cutting_ids: cuttingIds,
+                        cutting_ids: resolvedCuttingIds,
                         laboratory_name: labName,
                     };
-                } else if (specimenIds.length > 0) {
+                } else if (resolvedSpecimenIds.length > 0) {
                     payload = {
-                        specimen_ids: specimenIds,
+                        specimen_ids: resolvedSpecimenIds,
                         laboratory_name: labName,
                     };
                 }
@@ -170,42 +309,91 @@ export default function StickerProgressSheet({
 
                 const resolvedBiopsy = biopsyNumber.trim() || undefined;
                 const resolvedMarker = markerName.trim() || undefined;
-                const resolvedCutting =
-                    selectedCuttingCode !== 'none'
-                        ? selectedCuttingCode !== 'all'
-                            ? selectedCuttingCode
-                            : undefined
-                        : undefined;
 
                 if (previewSpecimens.length > 0) {
-                    payload = {
-                        preview_data: previewSpecimens.map((p) => ({
+                    let itemsToPreview: Array<Record<string, any>> = [];
+
+                    if (selectedCuttingIds.length > 0) {
+                        const chosenCuttings = effectiveCuttings.filter((c) =>
+                            selectedCuttingIds.includes(c.id),
+                        );
+                        itemsToPreview = chosenCuttings.map((c) => ({
+                            ...previewSpecimens[0],
+                            laboratory_name:
+                                labName ?? previewSpecimens[0].laboratory_name,
+                            biopsy_number:
+                                resolvedBiopsy ??
+                                previewSpecimens[0].biopsy_number,
+                            marker_name:
+                                resolvedMarker ??
+                                previewSpecimens[0].marker_name,
+                            cutting_code: getCuttingCode(c),
+                        }));
+                    } else if (customCuttingCode.trim()) {
+                        itemsToPreview = [
+                            {
+                                ...previewSpecimens[0],
+                                laboratory_name:
+                                    labName ??
+                                    previewSpecimens[0].laboratory_name,
+                                biopsy_number:
+                                    resolvedBiopsy ??
+                                    previewSpecimens[0].biopsy_number,
+                                marker_name:
+                                    resolvedMarker ??
+                                    previewSpecimens[0].marker_name,
+                                cutting_code: customCuttingCode
+                                    .trim()
+                                    .toUpperCase(),
+                            },
+                        ];
+                    } else {
+                        itemsToPreview = previewSpecimens.map((p) => ({
                             ...p,
                             laboratory_name: labName ?? p.laboratory_name,
                             biopsy_number: resolvedBiopsy ?? p.biopsy_number,
                             marker_name: resolvedMarker ?? p.marker_name,
-                            cutting_code:
-                                selectedCuttingCode !== 'none'
-                                    ? selectedCuttingCode === 'all'
-                                        ? p.cutting_code
-                                        : selectedCuttingCode
-                                    : undefined,
-                        })),
+                            cutting_code: undefined,
+                        }));
+                    }
+
+                    payload = {
+                        preview_data: itemsToPreview,
                         type: 'muestra',
                         laboratory_name: labName,
                         biopsy_number: resolvedBiopsy,
                         marker_name: resolvedMarker,
-                        cutting_code: resolvedCutting,
                     };
                 } else {
-                    payload = {
-                        specimen_ids: specimenIds,
-                        type: 'muestra',
-                        laboratory_name: labName,
-                        biopsy_number: resolvedBiopsy,
-                        marker_name: resolvedMarker,
-                        cutting_code: resolvedCutting,
-                    };
+                    if (selectedCuttingIds.length > 0) {
+                        payload = {
+                            specimen_ids: resolvedSpecimenIds,
+                            cutting_ids: selectedCuttingIds,
+                            type: 'muestra',
+                            laboratory_name: labName,
+                            biopsy_number: resolvedBiopsy,
+                            marker_name: resolvedMarker,
+                        };
+                    } else if (customCuttingCode.trim()) {
+                        payload = {
+                            specimen_ids: resolvedSpecimenIds,
+                            cutting_code: customCuttingCode
+                                .trim()
+                                .toUpperCase(),
+                            type: 'muestra',
+                            laboratory_name: labName,
+                            biopsy_number: resolvedBiopsy,
+                            marker_name: resolvedMarker,
+                        };
+                    } else {
+                        payload = {
+                            specimen_ids: resolvedSpecimenIds,
+                            type: 'muestra',
+                            laboratory_name: labName,
+                            biopsy_number: resolvedBiopsy,
+                            marker_name: resolvedMarker,
+                        };
+                    }
                 }
             }
 
@@ -285,7 +473,6 @@ export default function StickerProgressSheet({
                 const list: LaboratoryItem[] = json.data || [];
 
                 if (selectNewestId) {
-                    // Identify the newly created lab by comparing with existing IDs
                     const prevIds = new Set(laboratories.map((l) => l.id));
                     const newlyCreated = list.find((l) => !prevIds.has(l.id));
 
@@ -299,7 +486,6 @@ export default function StickerProgressSheet({
                         }
                     }
                 } else {
-                    // Set default lab if none selected
                     const defaultLab =
                         list.find((l) => l.is_default) || list[0];
 
@@ -319,42 +505,101 @@ export default function StickerProgressSheet({
         }
     };
 
-    // Fetch laboratories on open
+    // Self-contained data fetching when opened
     useEffect(() => {
-        if (open) {
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            fetchLaboratories();
+        if (!open) {
+            return;
+        }
+
+        // If non-empty cuttings were already prop drilled, use them directly
+        if (cuttingsAvailable && cuttingsAvailable.length > 0) {
+            void Promise.resolve().then(() => fetchLaboratories());
+
+            return;
+        }
+
+        // Independently fetch data if specimen IDs or cutting IDs exist
+        const hasIdsToFetch =
+            resolvedSpecimenIds.length > 0 || resolvedCuttingIds.length > 0;
+
+        if (hasIdsToFetch) {
+            void Promise.resolve().then(() => {
+                setIsLoadingData(true);
+
+                const params = new URLSearchParams();
+                resolvedSpecimenIds.forEach((id) =>
+                    params.append('specimen_ids[]', String(id)),
+                );
+                resolvedCuttingIds.forEach((id) =>
+                    params.append('cutting_ids[]', String(id)),
+                );
+
+                fetch(`/stickers/data?${params.toString()}`, {
+                    headers: { Accept: 'application/json' },
+                })
+                    .then((res) => (res.ok ? res.json() : null))
+                    .then((data) => {
+                        if (!data) {
+                            return;
+                        }
+
+                        if (data.laboratories && data.laboratories.length > 0) {
+                            setLaboratories(data.laboratories);
+                            const defaultLab =
+                                data.laboratories.find(
+                                    (l: any) => l.is_default,
+                                ) || data.laboratories[0];
+
+                            if (defaultLab) {
+                                setSelectedLabId(
+                                    (prev) => prev || String(defaultLab.id),
+                                );
+                            }
+                        }
+
+                        if (data.specimens && data.specimens.length > 0) {
+                            const firstSpecimen = data.specimens[0];
+                            setFetchedSpecimenInfo(firstSpecimen);
+                            setBiopsyNumber(
+                                (prev) =>
+                                    prev || firstSpecimen.sequence_code || '',
+                            );
+
+                            if (
+                                firstSpecimen.cuttings &&
+                                firstSpecimen.cuttings.length > 0
+                            ) {
+                                setFetchedCuttings(firstSpecimen.cuttings);
+                                setSelectedCuttingIds(
+                                    firstSpecimen.cuttings.map(
+                                        (c: any) => c.id,
+                                    ),
+                                );
+                                setCustomCuttingCode('');
+                            } else {
+                                setFetchedCuttings([]);
+                                setSelectedCuttingIds([]);
+                            }
+                        } else if (data.cuttings && data.cuttings.length > 0) {
+                            setFetchedCuttings(data.cuttings);
+                            setSelectedCuttingIds(
+                                data.cuttings.map((c: any) => c.id),
+                            );
+                            setCustomCuttingCode('');
+                        }
+                    })
+                    .catch(() => {
+                        // Graceful fallback
+                    })
+                    .finally(() => {
+                        setIsLoadingData(false);
+                    });
+            });
+        } else {
+            void Promise.resolve().then(() => fetchLaboratories());
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open]);
-
-    // Sync type and state when opened
-    useEffect(() => {
-        if (open) {
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            setSelectedType(resolvedInitialType);
-            setStatus('idle');
-            setProgress(0);
-            setErrorMessage('');
-
-            if (pdfUrl) {
-                URL.revokeObjectURL(pdfUrl);
-                setPdfUrl(null);
-            }
-
-            // Populate initial editable values
-            const initialBiopsy = previewSpecimens[0]?.biopsy_number ?? '';
-            const initialMarker = previewSpecimens[0]?.marker_name ?? '';
-            const initialCutting =
-                previewSpecimens[0]?.cutting_code ??
-                (cuttingsAvailable.length > 0 ? 'all' : 'none');
-
-            setBiopsyNumber(initialBiopsy);
-            setMarkerName(initialMarker);
-            setSelectedCuttingCode(initialCutting);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, resolvedInitialType]);
+    }, [open, specimenIdsKey, cuttingIdsKey, cuttingsAvailableKey]);
 
     // Auto-start if requested
     useEffect(() => {
@@ -364,12 +609,12 @@ export default function StickerProgressSheet({
             return;
         }
 
-        if (autoStart && !hasAutoStartedRef.current) {
+        if (autoStart && !hasAutoStartedRef.current && !isLoadingData) {
             hasAutoStartedRef.current = true;
             handleGenerate(resolvedInitialType);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, autoStart, resolvedInitialType]);
+    }, [open, autoStart, resolvedInitialType, isLoadingData]);
 
     // Clean up blob URL on unmount
     useEffect(() => {
@@ -380,12 +625,69 @@ export default function StickerProgressSheet({
         };
     }, [pdfUrl]);
 
+    // Resolved list of cuttings to preview & print
+    const resolvedActiveCuttings = useMemo(() => {
+        if (selectedType === 'casette') {
+            if (previewCuttings.length > 0) {
+                return previewCuttings.map((c) => ({
+                    code: c.cutting_code || 'A',
+                    description: '',
+                }));
+            }
+
+            if (effectiveCuttings.length > 0) {
+                return effectiveCuttings.map((c) => ({
+                    code: getCuttingCode(c),
+                    description: c.description || '',
+                }));
+            }
+
+            return [{ code: 'A', description: '' }];
+        }
+
+        if (selectedCuttingIds.length > 0) {
+            return effectiveCuttings
+                .filter((c) => selectedCuttingIds.includes(c.id))
+                .map((c) => ({
+                    code: getCuttingCode(c),
+                    description: c.description || '',
+                }));
+        }
+
+        if (customCuttingCode.trim()) {
+            return [
+                {
+                    code: customCuttingCode.trim().toUpperCase(),
+                    description: 'Manual',
+                },
+            ];
+        }
+
+        return [{ code: undefined, description: 'Sin corte' }];
+    }, [
+        selectedType,
+        previewCuttings,
+        effectiveCuttings,
+        selectedCuttingIds,
+        customCuttingCode,
+    ]);
+
+    const currentPreviewCutting =
+        resolvedActiveCuttings[activePreviewIndex] ?? resolvedActiveCuttings[0];
+
+    const previewCuttingCode = currentPreviewCutting?.code;
+
     const totalCount =
         selectedType === 'casette'
             ? previewCuttings.length ||
-              cuttingIds.length ||
-              (specimenIds.length ? `${specimenIds.length} muestras` : 0)
-            : previewSpecimens.length || specimenIds.length;
+              resolvedCuttingIds.length ||
+              effectiveCuttings.length ||
+              (resolvedSpecimenIds.length
+                  ? `${resolvedSpecimenIds.length} muestras`
+                  : 0)
+            : selectedCuttingIds.length > 0
+              ? selectedCuttingIds.length
+              : previewSpecimens.length || resolvedSpecimenIds.length || 1;
 
     const chosenLab = laboratories.find(
         (l) => String(l.id) === String(selectedLabId),
@@ -394,30 +696,61 @@ export default function StickerProgressSheet({
 
     const previewSequenceCode =
         previewSpecimens[0]?.sequence_code ||
-        (specimenIds[0] ? `CX-${specimenIds[0]}-11-2026` : 'CX-2682-11-2026');
+        fetchedSpecimenInfo?.sequence_code ||
+        (resolvedSpecimenIds[0]
+            ? `CX-${resolvedSpecimenIds[0]}-11-2026`
+            : 'CX-2682-11-2026');
 
     const previewPatientName =
         previewSpecimens[0]?.customer_name ||
         previewCuttings[0]?.customer_name ||
+        fetchedSpecimenInfo?.customer_name ||
         'Ana Carlota Reyes';
 
-    const previewCuttingCode =
-        selectedType === 'casette'
-            ? previewCuttings[0]?.cutting_code || 'A'
-            : selectedCuttingCode !== 'none'
-              ? selectedCuttingCode === 'all'
-                  ? previewSpecimens[0]?.cutting_code ||
-                    (cuttingsAvailable[0]
-                        ? typeof cuttingsAvailable[0].code === 'object' &&
-                          cuttingsAvailable[0].code !== null
-                            ? cuttingsAvailable[0].code.code
-                            : String(
-                                  cuttingsAvailable[0].code ||
-                                      cuttingsAvailable[0].id,
-                              )
-                        : 'A')
-                  : selectedCuttingCode
-              : undefined;
+    const getTriggerText = () => {
+        if (
+            selectedCuttingIds.length === effectiveCuttings.length &&
+            effectiveCuttings.length > 0
+        ) {
+            return `Todos los cortes (${effectiveCuttings.length} stickers)`;
+        }
+
+        if (selectedCuttingIds.length > 0) {
+            if (selectedCuttingIds.length === 1) {
+                const c = effectiveCuttings.find(
+                    (x) => x.id === selectedCuttingIds[0],
+                );
+
+                return `Solo Corte ${c ? getCuttingCode(c) : selectedCuttingIds[0]} (1 sticker)`;
+            }
+
+            return `${selectedCuttingIds.length} cortes seleccionados (${selectedCuttingIds.length} stickers)`;
+        }
+
+        if (customCuttingCode.trim()) {
+            return `Código manual: ${customCuttingCode.trim()} (1 sticker)`;
+        }
+
+        return 'Sin código de corte (1 sticker para frasco)';
+    };
+
+    const handleToggleAllCuttings = () => {
+        if (selectedCuttingIds.length === effectiveCuttings.length) {
+            setSelectedCuttingIds([]);
+        } else {
+            setSelectedCuttingIds(effectiveCuttings.map((c) => c.id));
+            setCustomCuttingCode('');
+        }
+    };
+
+    const handleToggleCutting = (id: number) => {
+        setCustomCuttingCode('');
+        setSelectedCuttingIds((prev) =>
+            prev.includes(id)
+                ? prev.filter((item) => item !== id)
+                : [...prev, id],
+        );
+    };
 
     return (
         <>
@@ -450,9 +783,10 @@ export default function StickerProgressSheet({
                                     <div className="grid grid-cols-1 gap-2.5">
                                         <button
                                             type="button"
-                                            onClick={() =>
-                                                setSelectedType('muestra')
-                                            }
+                                            onClick={() => {
+                                                setSelectedType('muestra');
+                                                setActivePreviewIndex(0);
+                                            }}
                                             className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-all ${
                                                 selectedType === 'muestra' ||
                                                 selectedType === 'frasco' ||
@@ -485,9 +819,10 @@ export default function StickerProgressSheet({
 
                                         <button
                                             type="button"
-                                            onClick={() =>
-                                                setSelectedType('casette')
-                                            }
+                                            onClick={() => {
+                                                setSelectedType('casette');
+                                                setActivePreviewIndex(0);
+                                            }}
                                             className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-all ${
                                                 selectedType === 'casette'
                                                     ? 'border-primary bg-primary/5 ring-1 ring-primary'
@@ -517,239 +852,603 @@ export default function StickerProgressSheet({
                                     </div>
                                 </div>
 
-                                {/* Live Previsualization of the Sticker */}
-                                <StickerLivePreview
-                                    type={selectedType}
-                                    laboratoryName={selectedLabName}
-                                    biopsyNumber={biopsyNumber}
-                                    markerName={markerName}
-                                    cuttingCode={previewCuttingCode}
-                                    sequenceCode={previewSequenceCode}
-                                    patientName={previewPatientName}
-                                />
-
-                                {/* Customizable Fields for Specimen Sticker */}
-                                {(selectedType === 'muestra' ||
-                                    selectedType === 'frasco' ||
-                                    selectedType === 'corte') && (
-                                    <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
-                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                                            <Building2 className="h-3.5 w-3.5 text-primary" />
-                                            <span>
-                                                Datos del Sticker (0.94&quot; ×
-                                                0.94&quot;)
-                                            </span>
-                                        </div>
-
-                                        {/* Line 1: Laboratorio */}
-                                        <div className="space-y-1">
-                                            <div className="flex items-center justify-between">
-                                                <Label className="text-[11px] font-medium text-muted-foreground">
-                                                    1. Nombre de Laboratorio
-                                                </Label>
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    onClick={() =>
-                                                        setIsAddLabOpen(true)
-                                                    }
-                                                    className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10"
-                                                >
-                                                    <Plus className="mr-0.5 h-3 w-3" />
-                                                    Nuevo
-                                                </Button>
+                                {/* Shadow Loader while data is being fetched independently */}
+                                {isLoadingData ? (
+                                    <div className="animate-in space-y-4 duration-200 fade-in-50">
+                                        {/* Live Preview Card Skeleton */}
+                                        <div className="flex flex-col items-center justify-center space-y-3 rounded-xl border bg-muted/20 p-5">
+                                            <div className="flex w-full items-center justify-between">
+                                                <Skeleton className="h-4 w-40" />
+                                                <Skeleton className="h-5 w-24 rounded-full" />
                                             </div>
-                                            <Select
-                                                value={selectedLabId}
-                                                onValueChange={setSelectedLabId}
-                                                disabled={labsLoading}
-                                            >
-                                                <SelectTrigger className="h-8 text-xs">
-                                                    <SelectValue placeholder="Seleccione laboratorio..." />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    {laboratories.map((lab) => (
-                                                        <SelectItem
-                                                            key={lab.id}
-                                                            value={String(
-                                                                lab.id,
-                                                            )}
-                                                        >
-                                                            {lab.name}{' '}
-                                                            {lab.is_default &&
-                                                                '(Predeterminado)'}
-                                                        </SelectItem>
-                                                    ))}
-                                                </SelectContent>
-                                            </Select>
+                                            <div className="flex justify-center py-2">
+                                                <Skeleton className="h-40 w-40 rounded-lg shadow-sm" />
+                                            </div>
+                                            <Skeleton className="h-3 w-56" />
                                         </div>
 
-                                        {/* Line 2: Número de la Biopsia */}
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px] font-medium text-muted-foreground">
-                                                2. Número de la Biopsia
-                                                (Editable)
-                                            </Label>
-                                            <Input
-                                                value={biopsyNumber}
-                                                onChange={(e) =>
-                                                    setBiopsyNumber(
-                                                        e.target.value,
-                                                    )
-                                                }
-                                                placeholder="ej. BX-2026-0045"
-                                                className="h-8 text-xs"
-                                            />
+                                        {/* Form Fields Shadow Skeleton */}
+                                        <div className="space-y-3.5 rounded-lg border bg-muted/20 p-4">
+                                            <div className="flex items-center gap-2">
+                                                <Skeleton className="h-4 w-4 rounded-full" />
+                                                <Skeleton className="h-4 w-44" />
+                                            </div>
+
+                                            {/* Line 1: Laboratorio Skeleton */}
+                                            <div className="space-y-1.5">
+                                                <div className="flex items-center justify-between">
+                                                    <Skeleton className="h-3 w-32" />
+                                                    <Skeleton className="h-3 w-12" />
+                                                </div>
+                                                <Skeleton className="h-8 w-full rounded-md" />
+                                            </div>
+
+                                            {/* Line 2: Biopsia Skeleton */}
+                                            <div className="space-y-1.5">
+                                                <Skeleton className="h-3 w-36" />
+                                                <Skeleton className="h-8 w-full rounded-md" />
+                                            </div>
+
+                                            {/* Line 4: Marcador Skeleton */}
+                                            <div className="space-y-1.5">
+                                                <Skeleton className="h-3 w-40" />
+                                                <Skeleton className="h-8 w-full rounded-md" />
+                                            </div>
+
+                                            {/* Multiselect Dropdown Skeleton */}
+                                            <div className="space-y-1.5 pt-1">
+                                                <div className="flex items-center justify-between">
+                                                    <Skeleton className="h-3 w-36" />
+                                                    <Skeleton className="h-3 w-20" />
+                                                </div>
+                                                <Skeleton className="h-9 w-full rounded-md" />
+                                            </div>
                                         </div>
 
-                                        {/* Line 4: Nombre del Marcador */}
-                                        <div className="space-y-1">
-                                            <Label className="text-[11px] font-medium text-muted-foreground">
-                                                4. Nombre del Marcador
-                                                (Editable)
-                                            </Label>
-                                            <Input
-                                                value={markerName}
-                                                onChange={(e) =>
-                                                    setMarkerName(
-                                                        e.target.value,
-                                                    )
-                                                }
-                                                placeholder="ej. HER2, CK7, Ki-67 (opcional)"
-                                                className="h-8 text-xs"
-                                            />
+                                        {/* Summary Count Skeleton */}
+                                        <div className="flex items-center justify-between rounded-md bg-muted/60 px-3 py-2.5">
+                                            <Skeleton className="h-3 w-28" />
+                                            <Skeleton className="h-4 w-16" />
                                         </div>
-
-                                        {/* Cutting letter selector if cuttings available */}
-                                        {cuttingsAvailable.length > 0 && (
-                                            <div className="space-y-1 pt-1">
-                                                <Label className="text-[11px] font-medium text-muted-foreground">
-                                                    Letra de Corte (Esquina
-                                                    Superior)
-                                                </Label>
-                                                <Select
-                                                    value={selectedCuttingCode}
-                                                    onValueChange={
-                                                        setSelectedCuttingCode
-                                                    }
-                                                >
-                                                    <SelectTrigger className="h-8 text-xs">
-                                                        <SelectValue placeholder="Seleccione corte..." />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        <SelectItem value="none">
-                                                            Sin letra de corte
-                                                        </SelectItem>
-                                                        <SelectItem value="all">
-                                                            Primer corte
-                                                            disponible
-                                                        </SelectItem>
-                                                        {cuttingsAvailable.map(
-                                                            (c) => {
-                                                                const codeLetter =
-                                                                    typeof c.code ===
-                                                                        'object' &&
-                                                                    c.code !==
-                                                                        null
-                                                                        ? c.code
-                                                                              .code
-                                                                        : String(
-                                                                              c.code ||
-                                                                                  c.id,
-                                                                          );
-
-                                                                return (
-                                                                    <SelectItem
-                                                                        key={
-                                                                            c.id
-                                                                        }
-                                                                        value={
-                                                                            codeLetter
-                                                                        }
-                                                                    >
-                                                                        Corte{' '}
-                                                                        {
-                                                                            codeLetter
-                                                                        }{' '}
-                                                                        (ID #
-                                                                        {c.id})
-                                                                    </SelectItem>
-                                                                );
-                                                            },
-                                                        )}
-                                                    </SelectContent>
-                                                </Select>
+                                    </div>
+                                ) : (
+                                    <>
+                                        {/* Preview Stepper when multiple cuttings exist */}
+                                        {resolvedActiveCuttings.length > 1 && (
+                                            <div className="flex items-center justify-between rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                                                <div className="flex items-center gap-1.5">
+                                                    <Layers className="h-3.5 w-3.5 text-primary" />
+                                                    <span>
+                                                        Vista previa:{' '}
+                                                        <strong className="text-foreground">
+                                                            {activePreviewIndex +
+                                                                1}{' '}
+                                                            de{' '}
+                                                            {
+                                                                resolvedActiveCuttings.length
+                                                            }
+                                                        </strong>
+                                                        {currentPreviewCutting?.code ? (
+                                                            <span className="font-mono font-bold text-primary">
+                                                                {' '}
+                                                                (Corte{' '}
+                                                                {
+                                                                    currentPreviewCutting.code
+                                                                }
+                                                                )
+                                                            </span>
+                                                        ) : null}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center gap-1">
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        disabled={
+                                                            activePreviewIndex <=
+                                                            0
+                                                        }
+                                                        onClick={() =>
+                                                            setActivePreviewIndex(
+                                                                (prev) =>
+                                                                    Math.max(
+                                                                        0,
+                                                                        prev -
+                                                                            1,
+                                                                    ),
+                                                            )
+                                                        }
+                                                        className="h-6 w-6 p-0"
+                                                    >
+                                                        <ChevronLeft className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        disabled={
+                                                            activePreviewIndex >=
+                                                            resolvedActiveCuttings.length -
+                                                                1
+                                                        }
+                                                        onClick={() =>
+                                                            setActivePreviewIndex(
+                                                                (prev) =>
+                                                                    Math.min(
+                                                                        resolvedActiveCuttings.length -
+                                                                            1,
+                                                                        prev +
+                                                                            1,
+                                                                    ),
+                                                            )
+                                                        }
+                                                        className="h-6 w-6 p-0"
+                                                    >
+                                                        <ChevronRight className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                </div>
                                             </div>
                                         )}
-                                    </div>
-                                )}
 
-                                {selectedType === 'casette' && (
-                                    <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
-                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                                            <Building2 className="h-3.5 w-3.5 text-primary" />
-                                            <span>
-                                                Datos del Sticker de Casette
-                                                (0.75&quot; × 0.20&quot;)
+                                        {/* Live Previsualization of the Sticker */}
+                                        <StickerLivePreview
+                                            type={selectedType}
+                                            laboratoryName={selectedLabName}
+                                            biopsyNumber={biopsyNumber}
+                                            markerName={markerName}
+                                            cuttingCode={previewCuttingCode}
+                                            sequenceCode={previewSequenceCode}
+                                            patientName={previewPatientName}
+                                        />
+
+                                        {/* Customizable Fields for Specimen Sticker */}
+                                        {(selectedType === 'muestra' ||
+                                            selectedType === 'frasco' ||
+                                            selectedType === 'corte') && (
+                                            <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                                    <Building2 className="h-3.5 w-3.5 text-primary" />
+                                                    <span>
+                                                        Datos del Sticker
+                                                        (0.94&quot; ×
+                                                        0.94&quot;)
+                                                    </span>
+                                                </div>
+
+                                                {/* Line 1: Laboratorio */}
+                                                <div className="space-y-1">
+                                                    <div className="flex items-center justify-between">
+                                                        <Label className="text-[11px] font-medium text-muted-foreground">
+                                                            1. Nombre de
+                                                            Laboratorio
+                                                        </Label>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            onClick={() =>
+                                                                setIsAddLabOpen(
+                                                                    true,
+                                                                )
+                                                            }
+                                                            className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10"
+                                                        >
+                                                            <Plus className="mr-0.5 h-3 w-3" />
+                                                            Nuevo
+                                                        </Button>
+                                                    </div>
+                                                    <Select
+                                                        value={selectedLabId}
+                                                        onValueChange={
+                                                            setSelectedLabId
+                                                        }
+                                                        disabled={labsLoading}
+                                                    >
+                                                        <SelectTrigger className="h-8 text-xs">
+                                                            <SelectValue placeholder="Seleccione laboratorio..." />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            {laboratories.map(
+                                                                (lab) => (
+                                                                    <SelectItem
+                                                                        key={
+                                                                            lab.id
+                                                                        }
+                                                                        value={String(
+                                                                            lab.id,
+                                                                        )}
+                                                                    >
+                                                                        {
+                                                                            lab.name
+                                                                        }{' '}
+                                                                        {lab.is_default &&
+                                                                            '(Predeterminado)'}
+                                                                    </SelectItem>
+                                                                ),
+                                                            )}
+                                                        </SelectContent>
+                                                    </Select>
+                                                </div>
+
+                                                {/* Line 2: Número de la Biopsia */}
+                                                <div className="space-y-1">
+                                                    <Label className="text-[11px] font-medium text-muted-foreground">
+                                                        2. Número de la Biopsia
+                                                        (Editable)
+                                                    </Label>
+                                                    <Input
+                                                        value={biopsyNumber}
+                                                        onChange={(e) =>
+                                                            setBiopsyNumber(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                        placeholder="ej. BX-2026-0045"
+                                                        className="h-8 text-xs"
+                                                    />
+                                                </div>
+
+                                                {/* Line 4: Nombre del Marcador */}
+                                                <div className="space-y-1">
+                                                    <Label className="text-[11px] font-medium text-muted-foreground">
+                                                        4. Nombre del Marcador
+                                                        (Editable)
+                                                    </Label>
+                                                    <Input
+                                                        value={markerName}
+                                                        onChange={(e) =>
+                                                            setMarkerName(
+                                                                e.target.value,
+                                                            )
+                                                        }
+                                                        placeholder="ej. HER2, CK7, Ki-67 (opcional)"
+                                                        className="h-8 text-xs"
+                                                    />
+                                                </div>
+
+                                                {/* Cutting letter multiselect if cuttings available */}
+                                                {effectiveCuttings.length >
+                                                    0 && (
+                                                    <div className="space-y-1.5 pt-1">
+                                                        <div className="flex items-center justify-between">
+                                                            <Label className="text-[11px] font-medium text-muted-foreground">
+                                                                Opciones de
+                                                                Corte / Láminas
+                                                            </Label>
+                                                            <span className="text-[10px] text-muted-foreground">
+                                                                {
+                                                                    selectedCuttingIds.length
+                                                                }{' '}
+                                                                de{' '}
+                                                                {
+                                                                    effectiveCuttings.length
+                                                                }{' '}
+                                                                seleccionados
+                                                            </span>
+                                                        </div>
+
+                                                        <Popover
+                                                            open={
+                                                                isCuttingsPopoverOpen
+                                                            }
+                                                            onOpenChange={
+                                                                setIsCuttingsPopoverOpen
+                                                            }
+                                                        >
+                                                            <PopoverTrigger
+                                                                asChild
+                                                            >
+                                                                <Button
+                                                                    type="button"
+                                                                    variant="outline"
+                                                                    role="combobox"
+                                                                    aria-expanded={
+                                                                        isCuttingsPopoverOpen
+                                                                    }
+                                                                    className="flex h-9 w-full items-center justify-between px-3 text-left text-xs font-normal"
+                                                                >
+                                                                    <span className="truncate">
+                                                                        {getTriggerText()}
+                                                                    </span>
+                                                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
+                                                                </Button>
+                                                            </PopoverTrigger>
+                                                            <PopoverContent
+                                                                side="bottom"
+                                                                align="start"
+                                                                sideOffset={4}
+                                                                avoidCollisions={
+                                                                    true
+                                                                }
+                                                                collisionPadding={
+                                                                    16
+                                                                }
+                                                                className="z-[70] w-[var(--radix-popover-trigger-width)] min-w-[280px] p-2"
+                                                            >
+                                                                <div className="space-y-1.5">
+                                                                    <div className="flex items-center justify-between border-b px-2 py-1 pb-1.5 text-xs text-muted-foreground">
+                                                                        <span>
+                                                                            Filtrar
+                                                                            por
+                                                                            cortes
+                                                                            (
+                                                                            {
+                                                                                selectedCuttingIds.length
+                                                                            }
+                                                                            /
+                                                                            {
+                                                                                effectiveCuttings.length
+                                                                            }
+                                                                            )
+                                                                        </span>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={
+                                                                                handleToggleAllCuttings
+                                                                            }
+                                                                            className="cursor-pointer font-medium transition-colors hover:text-primary"
+                                                                        >
+                                                                            {selectedCuttingIds.length ===
+                                                                            effectiveCuttings.length
+                                                                                ? 'Ninguno'
+                                                                                : 'Todos'}
+                                                                        </button>
+                                                                    </div>
+                                                                    <div className="max-h-60 space-y-1 overflow-y-auto pt-1">
+                                                                        {effectiveCuttings.map(
+                                                                            (
+                                                                                c,
+                                                                            ) => {
+                                                                                const codeLetter =
+                                                                                    getCuttingCode(
+                                                                                        c,
+                                                                                    );
+                                                                                const isChecked =
+                                                                                    selectedCuttingIds.includes(
+                                                                                        c.id,
+                                                                                    );
+
+                                                                                return (
+                                                                                    <div
+                                                                                        key={
+                                                                                            c.id
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            handleToggleCutting(
+                                                                                                c.id,
+                                                                                            )
+                                                                                        }
+                                                                                        className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-xs select-none hover:bg-accent hover:text-accent-foreground"
+                                                                                    >
+                                                                                        <Checkbox
+                                                                                            checked={
+                                                                                                isChecked
+                                                                                            }
+                                                                                            onCheckedChange={() =>
+                                                                                                handleToggleCutting(
+                                                                                                    c.id,
+                                                                                                )
+                                                                                            }
+                                                                                            onClick={(
+                                                                                                e,
+                                                                                            ) =>
+                                                                                                e.stopPropagation()
+                                                                                            }
+                                                                                        />
+                                                                                        <span className="font-mono font-bold text-foreground">
+                                                                                            Corte{' '}
+                                                                                            {
+                                                                                                codeLetter
+                                                                                            }
+                                                                                        </span>
+                                                                                        {c.description ? (
+                                                                                            <span className="truncate text-[11px] text-muted-foreground">
+                                                                                                (
+                                                                                                {
+                                                                                                    c.description
+                                                                                                }
+
+                                                                                                )
+                                                                                            </span>
+                                                                                        ) : (
+                                                                                            <span className="text-[10px] text-muted-foreground">
+                                                                                                ID
+                                                                                                #
+                                                                                                {
+                                                                                                    c.id
+                                                                                                }
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                );
+                                                                            },
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="space-y-1 border-t border-border/60 pt-2">
+                                                                        <div className="flex items-center justify-between gap-2 px-1">
+                                                                            <span className="text-[11px] text-muted-foreground">
+                                                                                Código
+                                                                                manual:
+                                                                            </span>
+                                                                            <Input
+                                                                                value={
+                                                                                    customCuttingCode
+                                                                                }
+                                                                                onChange={(
+                                                                                    e,
+                                                                                ) => {
+                                                                                    const val =
+                                                                                        e.target.value
+                                                                                            .toUpperCase()
+                                                                                            .slice(
+                                                                                                0,
+                                                                                                4,
+                                                                                            );
+                                                                                    setCustomCuttingCode(
+                                                                                        val,
+                                                                                    );
+
+                                                                                    if (
+                                                                                        val.trim()
+                                                                                    ) {
+                                                                                        setSelectedCuttingIds(
+                                                                                            [],
+                                                                                        );
+                                                                                    }
+                                                                                }}
+                                                                                placeholder="ej. ABCD"
+                                                                                maxLength={
+                                                                                    4
+                                                                                }
+                                                                                className="h-7 w-24 font-mono text-xs uppercase"
+                                                                            />
+                                                                        </div>
+                                                                        {selectedCuttingIds.length ===
+                                                                            0 &&
+                                                                            !customCuttingCode.trim() && (
+                                                                                <p className="px-1 text-[10px] text-muted-foreground">
+                                                                                    Sin
+                                                                                    selección
+                                                                                    ni
+                                                                                    código
+                                                                                    manual
+                                                                                    se
+                                                                                    generará
+                                                                                    1
+                                                                                    sticker
+                                                                                    para
+                                                                                    frasco
+                                                                                    (sin
+                                                                                    letra).
+                                                                                </p>
+                                                                            )}
+                                                                    </div>
+                                                                </div>
+                                                            </PopoverContent>
+                                                        </Popover>
+                                                    </div>
+                                                )}
+
+                                                {/* Manual cutting code input if no cuttings available */}
+                                                {effectiveCuttings.length ===
+                                                    0 && (
+                                                    <div className="space-y-1 pt-1">
+                                                        <Label className="text-[11px] font-medium text-muted-foreground">
+                                                            Letra de Corte
+                                                            (Opcional, hasta 4
+                                                            caracteres)
+                                                        </Label>
+                                                        <Input
+                                                            value={
+                                                                customCuttingCode
+                                                            }
+                                                            onChange={(e) =>
+                                                                setCustomCuttingCode(
+                                                                    e.target.value
+                                                                        .toUpperCase()
+                                                                        .slice(
+                                                                            0,
+                                                                            4,
+                                                                        ),
+                                                                )
+                                                            }
+                                                            placeholder="ej. A, B1, ABCD (opcional)"
+                                                            maxLength={4}
+                                                            className="h-8 font-mono text-xs uppercase"
+                                                        />
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {selectedType === 'casette' && (
+                                            <div className="space-y-3 rounded-lg border bg-muted/20 p-3.5">
+                                                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                                    <Building2 className="h-3.5 w-3.5 text-primary" />
+                                                    <span>
+                                                        Datos del Sticker de
+                                                        Casette (0.75&quot; ×
+                                                        0.20&quot;)
+                                                    </span>
+                                                </div>
+
+                                                {/* Line 1: Laboratorio */}
+                                                <div className="space-y-1">
+                                                    <div className="flex items-center justify-between">
+                                                        <Label className="text-[11px] font-medium text-muted-foreground">
+                                                            Nombre de
+                                                            Laboratorio
+                                                        </Label>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            onClick={() =>
+                                                                setIsAddLabOpen(
+                                                                    true,
+                                                                )
+                                                            }
+                                                            className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10"
+                                                        >
+                                                            <Plus className="mr-0.5 h-3 w-3" />
+                                                            Nuevo
+                                                        </Button>
+                                                    </div>
+                                                    <Select
+                                                        value={selectedLabId}
+                                                        onValueChange={
+                                                            setSelectedLabId
+                                                        }
+                                                        disabled={labsLoading}
+                                                    >
+                                                        <SelectTrigger className="h-8 text-xs">
+                                                            <SelectValue placeholder="Seleccione laboratorio..." />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            {laboratories.map(
+                                                                (lab) => (
+                                                                    <SelectItem
+                                                                        key={
+                                                                            lab.id
+                                                                        }
+                                                                        value={String(
+                                                                            lab.id,
+                                                                        )}
+                                                                    >
+                                                                        {
+                                                                            lab.name
+                                                                        }{' '}
+                                                                        {lab.is_default &&
+                                                                            '(Predeterminado)'}
+                                                                    </SelectItem>
+                                                                ),
+                                                            )}
+                                                        </SelectContent>
+                                                    </Select>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* Target count summary */}
+                                        <div className="flex items-center justify-between rounded-md bg-muted/60 px-3 py-2 text-xs">
+                                            <span className="text-muted-foreground">
+                                                Cantidad de elementos:
+                                            </span>
+                                            <span className="font-mono font-bold text-foreground">
+                                                {totalCount}{' '}
+                                                <span className="text-[11px] font-normal text-muted-foreground">
+                                                    {selectedType === 'casette'
+                                                        ? '(stickers de casette)'
+                                                        : selectedCuttingIds.length >
+                                                            0
+                                                          ? `stickers (${selectedCuttingIds.length} cortes)`
+                                                          : 'sticker'}
+                                                </span>
                                             </span>
                                         </div>
-
-                                        {/* Line 1: Laboratorio */}
-                                        <div className="space-y-1">
-                                            <div className="flex items-center justify-between">
-                                                <Label className="text-[11px] font-medium text-muted-foreground">
-                                                    Nombre de Laboratorio
-                                                </Label>
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="sm"
-                                                    onClick={() =>
-                                                        setIsAddLabOpen(true)
-                                                    }
-                                                    className="h-6 px-1.5 text-[10px] text-primary hover:bg-primary/10"
-                                                >
-                                                    <Plus className="mr-0.5 h-3 w-3" />
-                                                    Nuevo
-                                                </Button>
-                                            </div>
-                                            <Select
-                                                value={selectedLabId}
-                                                onValueChange={setSelectedLabId}
-                                                disabled={labsLoading}
-                                            >
-                                                <SelectTrigger className="h-8 text-xs">
-                                                    <SelectValue placeholder="Seleccione laboratorio..." />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    {laboratories.map((lab) => (
-                                                        <SelectItem
-                                                            key={lab.id}
-                                                            value={String(
-                                                                lab.id,
-                                                            )}
-                                                        >
-                                                            {lab.name}{' '}
-                                                            {lab.is_default &&
-                                                                '(Predeterminado)'}
-                                                        </SelectItem>
-                                                    ))}
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-                                    </div>
+                                    </>
                                 )}
-
-                                {/* Target count summary */}
-                                <div className="flex items-center justify-between rounded-md bg-muted/60 px-3 py-2 text-xs">
-                                    <span className="text-muted-foreground">
-                                        Cantidad de elementos:
-                                    </span>
-                                    <span className="font-mono font-bold text-foreground">
-                                        {totalCount || 1}
-                                    </span>
-                                </div>
                             </div>
                         )}
 
@@ -944,11 +1643,18 @@ export default function StickerProgressSheet({
                                 </Button>
                                 <Button
                                     type="button"
+                                    disabled={isLoadingData}
                                     onClick={() => handleGenerate(selectedType)}
                                     className="flex-1 gap-1.5 text-xs font-semibold"
                                 >
-                                    <Printer className="h-3.5 w-3.5" /> Generar
-                                    e Imprimir
+                                    {isLoadingData ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                        <Printer className="h-3.5 w-3.5" />
+                                    )}
+                                    {isLoadingData
+                                        ? 'Cargando datos...'
+                                        : 'Generar e Imprimir'}
                                 </Button>
                             </div>
                         ) : (

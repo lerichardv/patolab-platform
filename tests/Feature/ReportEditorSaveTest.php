@@ -271,3 +271,49 @@ test('collaboration webhook returns empty content and purges state for empty fie
     $this->report->refresh();
     expect($this->report->yjs_clinical_details_state)->toBeNull();
 });
+
+test('save endpoint updates clinical_notes on specimen', function () {
+    $this->actingAs($this->user);
+
+    $response = $this->postJson(
+        route('specimens.report-editor.save', $this->specimen->sequence_code),
+        [
+            'clinical_notes' => 'Paciente presenta antecedentes de carcinoma basocelular.',
+        ]
+    );
+
+    $response->assertOk();
+
+    $this->specimen->refresh();
+    expect($this->specimen->clinical_notes)->toBe('Paciente presenta antecedentes de carcinoma basocelular.');
+});
+
+test('collaboration webhook syncs clinical_notes', function () {
+    // 1. onConnect returns existing specimen clinical_notes
+    $this->specimen->update(['clinical_notes' => 'Notas iniciales']);
+
+    $connectResponse = $this->postJson('/api/collaboration', [
+        'event' => 'onConnect',
+        'payload' => [
+            'documentName' => "report-{$this->report->id}-clinical_notes",
+            'requestParameters' => [],
+        ],
+    ]);
+
+    $connectResponse->assertOk()
+        ->assertJsonPath('content', 'Notas iniciales');
+
+    // 2. onChange updates specimen clinical_notes
+    $changeResponse = $this->postJson('/api/collaboration', [
+        'event' => 'onChange',
+        'payload' => [
+            'documentName' => "report-{$this->report->id}-clinical_notes",
+            'html' => 'Notas clínicas actualizadas vía Yjs',
+        ],
+    ]);
+
+    $changeResponse->assertOk();
+
+    $this->specimen->refresh();
+    expect($this->specimen->clinical_notes)->toBe('Notas clínicas actualizadas vía Yjs');
+});
