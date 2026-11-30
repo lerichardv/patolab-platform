@@ -44,6 +44,7 @@ export interface KanbanCardProps {
     toggleSelectSpecimen: (id: number) => void;
     handleView: (specimen: Specimen) => void;
     handleAssignClick: (specimen: Specimen) => void;
+    handleCollaboratorClick?: (specimen: Specimen) => void;
     handleEdit: (specimen: Specimen) => void;
     handleLoadGroupAndOpenSheet: (groupId: number) => void;
     handleCancelClick: (specimen: Specimen) => void;
@@ -60,6 +61,7 @@ export function KanbanCard({
     toggleSelectSpecimen,
     handleView,
     handleAssignClick,
+    handleCollaboratorClick,
     handleEdit,
     handleLoadGroupAndOpenSheet,
     handleCancelClick,
@@ -418,7 +420,13 @@ export function KanbanCard({
                                             size="icon"
                                             className="relative h-6 w-6 text-muted-foreground hover:bg-muted hover:text-foreground"
                                             onClick={() =>
-                                                handleAssignClick(specimen)
+                                                handleCollaboratorClick
+                                                    ? handleCollaboratorClick(
+                                                          specimen,
+                                                      )
+                                                    : handleAssignClick(
+                                                          specimen,
+                                                      )
                                             }
                                             title="Asignar Colaboradores"
                                         >

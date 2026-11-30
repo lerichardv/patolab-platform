@@ -355,28 +355,6 @@ function CollaborativeEditorInner({
             hasSeededRef.current = true;
 
             const currentEditorHtml = getNormalizedEditorHtml(editor);
-            const isEditorEmpty = currentEditorHtml === '';
-
-            const init = initialContentRef.current || '';
-            const initClean = init
-                .replace(/<[^>]*>/g, '')
-                .replace(/&nbsp;|\xc2\xa0/gi, ' ')
-                .trim();
-            const initHasMediaOrTable = /<img|<table/i.test(init);
-            const hasInitialContent = initClean !== '' || initHasMediaOrTable;
-
-            // CRITICAL DEFENSE: If the server Yjs document is empty, but initialContent from Laravel
-            // database has real content, the server failed to seed (e.g. timeout or missing Yjs state).
-            // Recover by seeding the editor with initialContent instead of overwriting with blank!
-            if (isEditorEmpty && hasInitialContent) {
-                console.warn(
-                    `[CollaborativeEditor] Server synced empty doc for "${field}", recovering from initialContent.`,
-                );
-                editor.commands.setContent(init);
-                lastEmittedHtmlRef.current = init;
-
-                return;
-            }
 
             // Emit initial HTML to parent so its state reflects the server content.
             const newHtml = currentEditorHtml;

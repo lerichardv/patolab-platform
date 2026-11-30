@@ -526,6 +526,15 @@ export function EditorToolbar({
         const boundedFrom = Math.min(Math.max(0, replaceFrom), docSize);
         const boundedTo = Math.min(Math.max(boundedFrom, replaceTo), docSize);
 
+        if (boundedFrom >= boundedTo) {
+            toast.error(
+                'No se pudo determinar el rango de texto a reemplazar. Por favor vuelva a seleccionar el texto.',
+            );
+            setIsSheetOpen(false);
+
+            return;
+        }
+
         // Check for any image or imageGrid nodes in [boundedFrom, boundedTo]
         const nonTextNodes: Array<{ pos: number; node: any }> = [];
         targetEditor.state.doc.nodesBetween(
@@ -647,22 +656,21 @@ export function EditorToolbar({
             ($from.sameParent($to) && $from.parent.isTextblock);
         const hasMultipleParagraphs = cleanCorrected.includes('\n\n');
 
-        let chain = targetEditor.chain().focus();
-
         if (isInlineSelection && !hasMultipleParagraphs) {
-            if (boundedFrom < boundedTo) {
-                chain = chain.setTextSelection({
-                    from: boundedFrom,
-                    to: boundedTo,
-                });
-            }
-
             const safeInline = escapeHtml(cleanCorrected).replace(
                 /\n/g,
                 '<br />',
             );
 
-            chain.insertContent(safeInline).run();
+            targetEditor
+                .chain()
+                .focus()
+                .setTextSelection({
+                    from: boundedFrom,
+                    to: boundedTo,
+                })
+                .insertContent(safeInline)
+                .run();
         } else {
             let finalFrom = boundedFrom;
             let finalTo = boundedTo;
@@ -678,11 +686,13 @@ export function EditorToolbar({
                 finalTo = $to.after();
             }
 
-            if (finalFrom < finalTo) {
-                chain = chain.setTextSelection({
-                    from: finalFrom,
-                    to: finalTo,
-                });
+            if (finalFrom >= finalTo) {
+                toast.error(
+                    'No se pudo determinar el rango de texto a reemplazar.',
+                );
+                setIsSheetOpen(false);
+
+                return;
             }
 
             const htmlContent = cleanCorrected
@@ -699,7 +709,15 @@ export function EditorToolbar({
                 .filter(Boolean)
                 .join('');
 
-            chain.insertContent(htmlContent || cleanCorrected).run();
+            targetEditor
+                .chain()
+                .focus()
+                .setTextSelection({
+                    from: finalFrom,
+                    to: finalTo,
+                })
+                .insertContent(htmlContent || cleanCorrected)
+                .run();
         }
 
         savedSelectionRef.current = null;

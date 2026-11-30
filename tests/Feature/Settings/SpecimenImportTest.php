@@ -128,6 +128,42 @@ test('authorized user sees connected defaults with first specimen type, first ex
         );
 });
 
+test('selects legacy records by default when legacy options exist', function () {
+    $legacyType = SpecimenType::create([
+        'name' => 'Legacy',
+        'active' => true,
+    ]);
+    $legacyExam = SpecimenTypeExamination::create([
+        'specimen_type' => $legacyType->id,
+        'name' => 'Legacy',
+        'description' => 'Legacy exam',
+        'active' => true,
+    ]);
+    $legacyCategory = SpecimenCategory::create([
+        'name' => 'Legacy',
+        'quantity' => 30,
+        'unit' => 'days',
+        'active' => true,
+    ]);
+    $referrerType = ReferrerType::first();
+    $legacyReferrer = Referrer::create([
+        'name' => 'Legacy',
+        'referrer_type' => $referrerType->id,
+        'active' => true,
+    ]);
+
+    $this->actingAs($this->user)
+        ->get(route('settings.system.specimens-import.index'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('system-settings/specimens-import')
+            ->where('defaults.specimen_type_id', (string) $legacyType->id)
+            ->where('defaults.examination_id', (string) $legacyExam->id)
+            ->where('defaults.specimen_category_id', (string) $legacyCategory->id)
+            ->where('defaults.referrer_id', (string) $legacyReferrer->id)
+        );
+});
+
 test('can upload xlsx, match or create customers, create specimens without invoices, and search on kanban', function () {
     $existingByRtn = Customer::create([
         'name' => 'Nombre Anterior en DB',
@@ -282,4 +318,130 @@ test('rejects examination that does not belong to selected specimen type', funct
         ])
         ->assertStatus(422)
         ->assertJsonValidationErrors(['examination_id']);
+});
+
+test('updates existing specimen customer on exact sequence code match when duplicate_mode is update', function () {
+    $wrongEmpresa = Customer::create([
+        'name' => 'Clinica Equivocada SA',
+        'id_number' => '0801999900001',
+        'type' => 'empresa',
+        'age_unit' => 'years',
+        'portal_access' => false,
+        'active' => true,
+    ]);
+
+    $existingPatient = Customer::create([
+        'name' => 'Maria Fernanda Lopez',
+        'id_number' => '0801198500112',
+        'type' => 'cliente',
+        'age_unit' => 'years',
+        'portal_access' => false,
+        'active' => true,
+    ]);
+
+    $existingSpecimen1 = Specimen::create([
+        'sequence_code' => 'CX-1001-01-2025',
+        'customer' => $wrongEmpresa->id,
+        'specimen_type' => $this->firstType->id,
+        'specimen_type_examination' => $this->firstTypeExam->id,
+        'specimen_category' => $this->otrosCategory->id,
+        'referrer' => $this->referrer->id,
+        'priority_id' => $this->priority->id,
+        'status' => 'delivered',
+        'sample_collection_date' => '2025-01-10',
+        'received_at' => '2025-01-10 08:00:00',
+        'delivered_at' => '2025-01-12 10:00:00',
+        'is_group' => false,
+        'active' => true,
+    ]);
+
+    $existingSpecimen2 = Specimen::create([
+        'sequence_code' => 'CX-1002-01-2025',
+        'customer' => $wrongEmpresa->id,
+        'specimen_type' => $this->firstType->id,
+        'specimen_type_examination' => $this->firstTypeExam->id,
+        'specimen_category' => $this->otrosCategory->id,
+        'referrer' => $this->referrer->id,
+        'priority_id' => $this->priority->id,
+        'status' => 'finalized',
+        'sample_collection_date' => '2025-01-11',
+        'received_at' => '2025-01-11 08:00:00',
+        'finalized_at' => '2025-01-12 11:00:00',
+        'is_group' => false,
+        'active' => true,
+    ]);
+
+    Queue::fake();
+
+    // Includes:
+    // - 2 existing sequence codes to update customer from Clinica Equivocada -> Paciente
+    // - 1 brand new sequence code repeated twice in the same chunk (should insert once with latest patient)
+    $csv = implode("\n", [
+        'Empresa,Paciente,RTN,Numero Muestra,Tipo Cliente',
+        'Clinica Equivocada SA,Maria Fernanda Lopez,0801198500112,CX-1001-01-2025,Empresa',
+        'Clinica Equivocada SA,Carlos Alberto Ruiz,0801199100223,CX-1002-01-2025,Empresa',
+        'Clinica Equivocada SA,Paciente Inicial,0801199200334,CX-1003-01-2025,Particular',
+        'Clinica Equivocada SA,Paciente Corregido,0801199200999,CX-1003-01-2025,Particular',
+    ])."\n";
+
+    $file = UploadedFile::fake()->createWithContent('reimport.csv', $csv);
+
+    $upload = $this->actingAs($this->user)
+        ->postJson(route('settings.system.specimens-import.upload'), ['file' => $file])
+        ->assertOk();
+
+    $token = $upload->json('token');
+
+    $chunkResponse = $this->actingAs($this->user)
+        ->postJson(route('settings.system.specimens-import.chunk'), [
+            'token' => $token,
+            'offset' => 0,
+            'limit' => 500,
+            'specimen_type_id' => $this->firstType->id,
+            'examination_id' => $this->firstTypeExam->id,
+            'specimen_category_id' => $this->otrosCategory->id,
+            'referrer_id' => $this->referrer->id,
+            'priority_id' => $this->priority->id,
+            'status' => 'finalized',
+            'duplicate_mode' => 'update',
+            'skip_duplicates' => false,
+            'skip_inactive' => false,
+            'use_excel_date_for_created_at' => false,
+            'mapping' => [
+                'sequence_code' => 3,
+                'customer_name' => 1,
+                'customer_rtn' => 2,
+                'customer_type' => 4,
+            ],
+        ]);
+
+    $chunkResponse->assertOk()
+        ->assertJson([
+            'processed' => 4,
+            'created_specimens' => 1,
+            'updated_specimens' => 2,
+            'skipped_duplicates' => 0,
+            'failed_rows' => 0,
+        ]);
+
+    expect(Specimen::count())->toBe(3);
+    expect(Invoice::count())->toBe(0);
+    expect(InvoiceSpecimen::count())->toBe(0);
+    Queue::assertNothingPushed();
+
+    $existingSpecimen1->refresh();
+    expect($existingSpecimen1->customer)->toBe($existingPatient->id);
+    expect($existingSpecimen1->status)->toBe('delivered');
+
+    $createdPatient = Customer::where('id_number', '0801199100223')->first();
+    expect($createdPatient)->not->toBeNull();
+    expect($createdPatient->name)->toBe('Carlos Alberto Ruiz');
+
+    $existingSpecimen2->refresh();
+    expect($existingSpecimen2->customer)->toBe($createdPatient->id);
+    expect($existingSpecimen2->status)->toBe('finalized');
+
+    $newSpecimen = Specimen::where('sequence_code', 'CX-1003-01-2025')->first();
+    expect($newSpecimen)->not->toBeNull();
+    expect($newSpecimen->customerRelation->name)->toBe('Paciente Corregido');
 });

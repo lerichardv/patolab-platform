@@ -582,6 +582,13 @@ const customWebhookExtension = {
                         console.log(
                             `[webhook:onLoadDocument] Restored Yjs binary state is empty for ${data.documentName}`,
                         );
+                        // Clean up empty nodes from corrupted or empty binary state so seeding can be clean
+                        const yxml = data.document.getXmlFragment('content');
+                        if (yxml.length > 0) {
+                            data.document.transact(() => {
+                                yxml.delete(0, yxml.length);
+                            });
+                        }
                     }
                 } catch (err) {
                     isLoaded = true;
@@ -617,17 +624,21 @@ const customWebhookExtension = {
 
             if (htmlContent) {
                 if (isPlainText) {
-                    console.log(
-                        `[webhook:onLoadDocument] Seeding document with initial content`,
-                    );
                     const ytext = data.document.getText('content');
-                    data.document.transact(() => {
-                        if (ytext.length > 0) {
-                            ytext.delete(0, ytext.length);
-                        }
-
-                        ytext.insert(0, htmlContent);
-                    });
+                    if (ytext.length > 0) {
+                        console.log(
+                            `[webhook:onLoadDocument] Plain text content already present for ${data.documentName}, skipping duplicate seeding`,
+                        );
+                    } else {
+                        console.log(
+                            `[webhook:onLoadDocument] Seeding plain text document with initial content`,
+                        );
+                        data.document.transact(() => {
+                            if (ytext.length === 0) {
+                                ytext.insert(0, htmlContent);
+                            }
+                        });
+                    }
                 } else {
                     const cleanContent = (htmlContent || '')
                         .replace(
@@ -641,29 +652,33 @@ const customWebhookExtension = {
                         /<img|<table|<figure/i.test(htmlContent || '');
 
                     if (hasSubstance) {
-                        console.log(
-                            `[webhook:onLoadDocument] Seeding document with initial content`,
-                        );
-                        // Parse HTML into ProseMirror JSON using Tiptap
-                        const docJson = generateJSON(htmlContent, extensions);
-                        // Convert ProseMirror JSON to Yjs Ydoc update
-                        const initialYdoc = TiptapTransformer.toYdoc(
-                            docJson,
-                            'content',
-                            extensions,
-                        );
-                        // Clear previous empty nodes atomically within transact and apply new update
-                        data.document.transact(() => {
-                            const yxml =
-                                data.document.getXmlFragment('content');
+                        const yxml = data.document.getXmlFragment('content');
 
-                            if (yxml.length > 0) {
-                                yxml.delete(0, yxml.length);
-                            }
-
-                            const update = Y.encodeStateAsUpdate(initialYdoc);
-                            Y.applyUpdate(data.document, update);
-                        });
+                        if (yxml.length > 0) {
+                            console.log(
+                                `[webhook:onLoadDocument] Content fragment already has ${yxml.length} items, skipping duplicate seeding for ${data.documentName}`,
+                            );
+                            isLoaded = true;
+                        } else {
+                            console.log(
+                                `[webhook:onLoadDocument] Seeding document with initial content`,
+                            );
+                            // Parse HTML into ProseMirror JSON using Tiptap
+                            const docJson = generateJSON(htmlContent, extensions);
+                            // Convert ProseMirror JSON to Yjs Ydoc update
+                            const initialYdoc = TiptapTransformer.toYdoc(
+                                docJson,
+                                'content',
+                                extensions,
+                            );
+                            // Atomically apply update only if fragment is still empty
+                            data.document.transact(() => {
+                                if (yxml.length === 0) {
+                                    const update = Y.encodeStateAsUpdate(initialYdoc);
+                                    Y.applyUpdate(data.document, update);
+                                }
+                            });
+                        }
                     } else {
                         console.log(
                             `[webhook:onLoadDocument] Document content has no substance, leaving empty`,

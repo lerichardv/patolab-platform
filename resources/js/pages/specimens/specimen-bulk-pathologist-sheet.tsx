@@ -54,14 +54,21 @@ export default function SpecimenBulkPathologistSheet({
 
     const resolvedPathologists = formData?.pathologists || pathologists;
 
+    const selectedSpecimensKey = useMemo(() => {
+        return selectedSpecimens
+            .map((s) => s.id)
+            .sort((a, b) => a - b)
+            .join(',');
+    }, [selectedSpecimens]);
+
+    const [prevSelectedSpecimensKey, setPrevSelectedSpecimensKey] =
+        useState(selectedSpecimensKey);
     const [localSpecimens, setLocalSpecimens] = useState<any[] | null>(null);
-    const [prevSelectedSpecimens, setPrevSelectedSpecimens] =
-        useState(selectedSpecimens);
     const [isAssigning, setIsAssigning] = useState(false);
     const hasMutatedRef = useRef(false);
 
-    if (selectedSpecimens !== prevSelectedSpecimens) {
-        setPrevSelectedSpecimens(selectedSpecimens);
+    if (selectedSpecimensKey !== prevSelectedSpecimensKey) {
+        setPrevSelectedSpecimensKey(selectedSpecimensKey);
         setLocalSpecimens(null);
     }
 
@@ -362,16 +369,20 @@ export default function SpecimenBulkPathologistSheet({
     };
 
     const handleOpenChange = (newOpen: boolean) => {
-        if (!newOpen && hasMutatedRef.current) {
-            hasMutatedRef.current = false;
+        if (!newOpen) {
+            setLocalSpecimens(null);
 
-            if (onSuccess) {
-                onSuccess();
+            if (hasMutatedRef.current) {
+                hasMutatedRef.current = false;
+
+                if (onSuccess) {
+                    onSuccess();
+                }
+
+                router.reload({
+                    only: ['priorities', 'specimens'],
+                });
             }
-
-            router.reload({
-                only: ['priorities', 'specimens'],
-            });
         }
 
         onOpenChange(newOpen);
@@ -419,14 +430,17 @@ export default function SpecimenBulkPathologistSheet({
                                     </div>
                                 ))}
 
-                                {currentSpecimens.length > 4 && (
+                                {currentSpecimens.length >
+                                    displayedSpecimens.length && (
                                     <Popover>
                                         <PopoverTrigger asChild>
                                             <button
                                                 type="button"
                                                 className="inline-flex cursor-pointer items-center rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary shadow-sm transition-all hover:bg-primary/20 focus:outline-none"
                                             >
-                                                +{currentSpecimens.length - 3}{' '}
+                                                +
+                                                {currentSpecimens.length -
+                                                    displayedSpecimens.length}{' '}
                                                 más
                                             </button>
                                         </PopoverTrigger>

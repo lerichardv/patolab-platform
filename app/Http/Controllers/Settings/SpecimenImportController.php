@@ -11,6 +11,7 @@ use App\Models\SpecimenTypeExamination;
 use App\Services\SpecimenExcelImportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -53,13 +54,15 @@ class SpecimenImportController extends Controller
             ->orderBy('order', 'desc')
             ->get(['id', 'name', 'color', 'order']);
 
-        $defaultType = $specimenTypes->first();
+        $defaultType = $this->findByName($specimenTypes, 'legacy') ?? $specimenTypes->first();
         $defaultExamination = $defaultType
-            ? $examinations->firstWhere('specimen_type', $defaultType->id)
+            ? ($this->findByName($examinations->where('specimen_type', $defaultType->id), 'legacy')
+                ?? $examinations->firstWhere('specimen_type', $defaultType->id))
             : null;
-        $defaultCategory = $categories->first(
-            fn (SpecimenCategory $cat): bool => mb_strtolower(trim($cat->name), 'UTF-8') === 'otros'
-        ) ?? $categories->first();
+        $defaultCategory = $this->findByName($categories, 'legacy')
+            ?? $this->findByName($categories, 'otros')
+            ?? $categories->first();
+        $defaultReferrer = $this->findByName($referrers, 'legacy') ?? $referrers->first();
 
         return Inertia::render('system-settings/specimens-import', [
             'specimenTypes' => $specimenTypes,
@@ -71,10 +74,27 @@ class SpecimenImportController extends Controller
                 'specimen_type_id' => $defaultType ? (string) $defaultType->id : '',
                 'examination_id' => $defaultExamination ? (string) $defaultExamination->id : '',
                 'specimen_category_id' => $defaultCategory ? (string) $defaultCategory->id : '',
-                'referrer_id' => $referrers->first() ? (string) $referrers->first()->id : '',
+                'referrer_id' => $defaultReferrer ? (string) $defaultReferrer->id : '',
                 'priority_id' => $priorities->first() ? (string) $priorities->first()->id : '',
             ],
         ]);
+    }
+
+    /**
+     * Find the first item in a collection matching the given name (case-insensitive trimmed).
+     *
+     * @template TItem of object
+     *
+     * @param  Collection<int, TItem>  $items
+     * @return TItem|null
+     */
+    private function findByName(Collection $items, string $targetName): ?object
+    {
+        $normalizedTarget = mb_strtolower(trim($targetName), 'UTF-8');
+
+        return $items->first(
+            fn (object $item): bool => mb_strtolower(trim((string) ($item->name ?? '')), 'UTF-8') === $normalizedTarget
+        );
     }
 
     /**
@@ -120,6 +140,7 @@ class SpecimenImportController extends Controller
             'referrer_id' => 'required|integer|exists:referrers,id',
             'priority_id' => 'required|integer|exists:priorities,id',
             'status' => 'nullable|in:received,macroscopic_review,processing,microscopic_review,finalized,delivered',
+            'duplicate_mode' => 'nullable|in:skip,update,error',
             'skip_duplicates' => 'boolean',
             'skip_inactive' => 'boolean',
             'use_excel_date_for_created_at' => 'boolean',

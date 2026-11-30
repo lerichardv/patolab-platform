@@ -310,3 +310,56 @@ test('bulkAction unassign_collaborator returns updated specimens as JSON when re
     expect($data['specimens'])->toHaveCount(1);
     expect($data['specimens'][0]['collaborators'])->toHaveCount(0);
 });
+
+test('bulkAction assigns pathologist across many specimens including partially assigned ones', function () {
+    $specimens = collect([$this->specimen]);
+
+    for ($i = 2; $i <= 6; $i++) {
+        $specimens->push(Specimen::create([
+            'sequence_code' => "BIO-000{$i}-09-2026",
+            'specimen_type' => $this->type->id,
+            'specimen_type_examination' => $this->examination->id,
+            'specimen_category' => $this->category->id,
+            'referrer' => $this->referrer->id,
+            'priority_id' => $this->priority->id,
+            'customer' => $this->customer->id,
+            'status' => 'received',
+        ]));
+    }
+
+    // Attach existing pathologist only to specimen 1 (mimicking the customer scenario of 1 / 6)
+    $this->specimen->users()->attach($this->secondPathologistUser->id, [
+        'macroscopy_access' => false,
+        'microscopy_access' => true,
+    ]);
+
+    $allIds = $specimens->pluck('id')->all();
+
+    $response = $this->actingAs($this->user)
+        ->postJson('/specimens/bulk-action', [
+            'ids' => $allIds,
+            'action' => 'assign_pathologist',
+            'value' => (string) $this->pathologistUser->id,
+            'macroscopy_access' => true,
+            'microscopy_access' => true,
+        ]);
+
+    $response->assertOk()
+        ->assertJson([
+            'success' => true,
+            'message' => 'Acción en bulk realizada con éxito.',
+        ]);
+
+    $data = $response->json();
+    expect($data['specimens'])->toHaveCount(6);
+
+    // Specimen 1 should have both pathologists
+    $firstSpecimenData = collect($data['specimens'])->firstWhere('id', $this->specimen->id);
+    expect($firstSpecimenData['users'])->toHaveCount(2);
+
+    // All 6 specimens should now have pathologistUser assigned
+    foreach ($data['specimens'] as $s) {
+        $assignedIds = collect($s['users'])->pluck('id')->all();
+        expect($assignedIds)->toContain($this->pathologistUser->id);
+    }
+});

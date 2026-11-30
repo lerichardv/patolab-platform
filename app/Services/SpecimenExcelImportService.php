@@ -130,7 +130,8 @@ class SpecimenExcelImportService
      *     referrer_id: int,
      *     priority_id: int,
      *     status: string,
-     *     skip_duplicates: bool,
+     *     duplicate_mode?: string|null,
+     *     skip_duplicates?: bool,
      *     skip_inactive: bool,
      *     use_excel_date_for_created_at: bool,
      *     mapping: array{
@@ -147,6 +148,7 @@ class SpecimenExcelImportService
      *     created_customers: int,
      *     matched_customers: int,
      *     created_specimens: int,
+     *     updated_specimens: int,
      *     skipped_duplicates: int,
      *     skipped_inactive: int,
      *     failed_rows: int,
@@ -185,6 +187,7 @@ class SpecimenExcelImportService
                 'created_customers' => 0,
                 'matched_customers' => 0,
                 'created_specimens' => 0,
+                'updated_specimens' => 0,
                 'skipped_duplicates' => 0,
                 'skipped_inactive' => 0,
                 'failed_rows' => 0,
@@ -193,15 +196,16 @@ class SpecimenExcelImportService
         }
 
         $mapping = $config['mapping'];
-        $skipDuplicates = (bool) ($config['skip_duplicates'] ?? true);
+        $duplicateMode = (string) ($config['duplicate_mode'] ?? (($config['skip_duplicates'] ?? true) ? 'skip' : 'error'));
         $skipInactive = (bool) ($config['skip_inactive'] ?? false);
-        $useExcelDateForCreatedAt = (bool) ($config['use_excel_date_for_created_at'] ?? false);
+        $useExcelDateForCreatedAt = (bool) ($config['use_excel_date_for_created_at'] ?? true);
 
         $stats = [
             'processed' => count($chunkRows),
             'created_customers' => 0,
             'matched_customers' => 0,
             'created_specimens' => 0,
+            'updated_specimens' => 0,
             'skipped_duplicates' => 0,
             'skipped_inactive' => 0,
             'failed_rows' => 0,
@@ -284,14 +288,13 @@ class SpecimenExcelImportService
             $chunkRtns,
             $chunkLowerNames,
             $config,
-            $skipDuplicates,
+            $duplicateMode,
             $useExcelDateForCreatedAt,
             &$stats
         ): void {
-            $existingCodes = Specimen::query()
+            $existingSpecimensByCode = Specimen::query()
                 ->whereIn('sequence_code', array_values(array_unique($chunkCodes)))
-                ->pluck('sequence_code')
-                ->flip()
+                ->pluck('id', 'sequence_code')
                 ->all();
 
             $customersByRtn = [];
@@ -338,12 +341,15 @@ class SpecimenExcelImportService
 
             $seenCodesInChunk = [];
             $specimensToInsert = [];
+            $specimensToUpdate = [];
 
             foreach ($candidates as $item) {
                 $code = $item['sequence_code'];
+                $isExistingInDb = isset($existingSpecimensByCode[$code]);
+                $isSeenInChunk = isset($seenCodesInChunk[$code]);
 
-                if (isset($existingCodes[$code]) || isset($seenCodesInChunk[$code])) {
-                    if ($skipDuplicates) {
+                if ($duplicateMode !== 'update' && ($isExistingInDb || $isSeenInChunk)) {
+                    if ($duplicateMode === 'skip') {
                         $stats['skipped_duplicates']++;
                         $stats['issues'][] = [
                             'row' => $item['row_number'],
@@ -407,6 +413,18 @@ class SpecimenExcelImportService
                     $stats['created_customers']++;
                 }
 
+                if ($isExistingInDb) {
+                    $specimensToUpdate[(int) $existingSpecimensByCode[$code]] = $customerId;
+
+                    continue;
+                }
+
+                if ($isSeenInChunk) {
+                    $specimensToInsert[$seenCodesInChunk[$code]]['customer'] = $customerId;
+
+                    continue;
+                }
+
                 $parsedDate = $item['parsed_date'];
                 $collectionDate = $parsedDate ? $parsedDate->toDateString() : $now->toDateString();
                 $receivedAt = $parsedDate ? $parsedDate->format('Y-m-d 00:00:00') : $nowString;
@@ -440,8 +458,35 @@ class SpecimenExcelImportService
                     $row[$statusDateColumn] = $nowString;
                 }
 
+                $insertIndex = count($specimensToInsert);
                 $specimensToInsert[] = $row;
-                $seenCodesInChunk[$code] = true;
+                $seenCodesInChunk[$code] = $insertIndex;
+            }
+
+            if (! empty($specimensToUpdate)) {
+                foreach (array_chunk($specimensToUpdate, 250, true) as $updateBatch) {
+                    $ids = array_keys($updateBatch);
+                    $cases = [];
+                    $bindings = [];
+
+                    foreach ($updateBatch as $specimenId => $customerId) {
+                        $cases[] = 'WHEN ? THEN ?';
+                        $bindings[] = $specimenId;
+                        $bindings[] = $customerId;
+                    }
+
+                    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+                    $sqlCases = implode(' ', $cases);
+                    $bindings[] = $nowString;
+                    $bindings = array_merge($bindings, $ids);
+
+                    DB::update(
+                        "UPDATE specimen SET customer = CASE id {$sqlCases} ELSE customer END, updated_at = ? WHERE id IN ({$placeholders})",
+                        $bindings,
+                    );
+                }
+
+                $stats['updated_specimens'] = count($specimensToUpdate);
             }
 
             if (! empty($specimensToInsert)) {

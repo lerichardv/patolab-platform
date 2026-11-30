@@ -13,6 +13,7 @@ import {
     Microscope,
     Pause,
     Play,
+    RefreshCw,
     Upload,
     UserPlus,
     Users,
@@ -163,7 +164,7 @@ const MAPPING_FIELDS: MappingField[] = [
     },
     {
         key: 'customer_name',
-        label: 'Nombre del Cliente / Paciente',
+        label: 'Paciente (Cliente de la muestra)',
         required: true,
         aliases: [
             'paciente',
@@ -172,7 +173,6 @@ const MAPPING_FIELDS: MappingField[] = [
             'nombre',
             'cliente',
             'customer',
-            'empresa',
         ],
     },
     {
@@ -235,10 +235,12 @@ export default function SpecimensImport({
     const [referrerId, setReferrerId] = useState<string>(defaults.referrer_id);
     const [priorityId, setPriorityId] = useState<string>(defaults.priority_id);
     const [specimenStatus, setSpecimenStatus] = useState<string>('finalized');
-    const [skipDuplicates, setSkipDuplicates] = useState<boolean>(true);
+    const [duplicateMode, setDuplicateMode] = useState<
+        'skip' | 'update' | 'error'
+    >('skip');
     const [skipInactive, setSkipInactive] = useState<boolean>(false);
     const [useExcelDateForCreatedAt, setUseExcelDateForCreatedAt] =
-        useState<boolean>(false);
+        useState<boolean>(true);
 
     // Upload & mapping state
     const [fileName, setFileName] = useState<string | null>(null);
@@ -251,6 +253,7 @@ export default function SpecimensImport({
     const [paused, setPaused] = useState<boolean>(false);
     const [processedCount, setProcessedCount] = useState<number>(0);
     const [createdSpecimens, setCreatedSpecimens] = useState<number>(0);
+    const [updatedSpecimens, setUpdatedSpecimens] = useState<number>(0);
     const [createdCustomers, setCreatedCustomers] = useState<number>(0);
     const [matchedCustomers, setMatchedCustomers] = useState<number>(0);
     const [skippedDuplicates, setSkippedDuplicates] = useState<number>(0);
@@ -374,6 +377,7 @@ export default function SpecimensImport({
         setPaused(false);
         setProcessedCount(0);
         setCreatedSpecimens(0);
+        setUpdatedSpecimens(0);
         setCreatedCustomers(0);
         setMatchedCustomers(0);
         setSkippedDuplicates(0);
@@ -588,7 +592,8 @@ export default function SpecimensImport({
                             referrer_id: Number(referrerId),
                             priority_id: Number(priorityId),
                             status: specimenStatus,
-                            skip_duplicates: skipDuplicates,
+                            duplicate_mode: duplicateMode,
+                            skip_duplicates: duplicateMode === 'skip',
                             skip_inactive: skipInactive,
                             use_excel_date_for_created_at:
                                 useExcelDateForCreatedAt,
@@ -613,6 +618,9 @@ export default function SpecimensImport({
                     setProcessedCount((prev) => prev + batchProcessed);
                     setCreatedSpecimens(
                         (prev) => prev + Number(data.created_specimens || 0),
+                    );
+                    setUpdatedSpecimens(
+                        (prev) => prev + Number(data.updated_specimens || 0),
                     );
                     setCreatedCustomers(
                         (prev) => prev + Number(data.created_customers || 0),
@@ -672,7 +680,7 @@ export default function SpecimensImport({
             referrerId,
             priorityId,
             specimenStatus,
-            skipDuplicates,
+            duplicateMode,
             skipInactive,
             useExcelDateForCreatedAt,
             cleanupRemoteFile,
@@ -692,6 +700,7 @@ export default function SpecimensImport({
         setPaused(false);
         setProcessedCount(0);
         setCreatedSpecimens(0);
+        setUpdatedSpecimens(0);
         setCreatedCustomers(0);
         setMatchedCustomers(0);
         setSkippedDuplicates(0);
@@ -985,19 +994,43 @@ export default function SpecimensImport({
                             </div>
 
                             <div className="grid grid-cols-1 gap-3 border-t pt-4 md:grid-cols-3">
-                                <div className="flex items-center justify-between gap-2 rounded-md border bg-card p-3">
+                                <div className="flex flex-col justify-between gap-2 rounded-md border bg-card p-3">
                                     <div className="space-y-0.5">
                                         <Label className="text-xs font-medium">
-                                            Omitir duplicados
+                                            Si el código de muestra ya existe
                                         </Label>
                                         <p className="text-[11px] text-muted-foreground">
-                                            Ignorar códigos ya existentes
+                                            Permite omitir o reimportar para
+                                            corregir el cliente asignado
                                         </p>
                                     </div>
-                                    <Switch
-                                        checked={skipDuplicates}
-                                        onCheckedChange={setSkipDuplicates}
-                                    />
+                                    <Select
+                                        value={duplicateMode}
+                                        onValueChange={(value) =>
+                                            setDuplicateMode(
+                                                value as
+                                                    | 'skip'
+                                                    | 'update'
+                                                    | 'error',
+                                            )
+                                        }
+                                    >
+                                        <SelectTrigger className="h-8 w-full text-xs">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="skip">
+                                                Omitir duplicado
+                                            </SelectItem>
+                                            <SelectItem value="update">
+                                                Actualizar cliente (coincidencia
+                                                exacta)
+                                            </SelectItem>
+                                            <SelectItem value="error">
+                                                Marcar como error
+                                            </SelectItem>
+                                        </SelectContent>
+                                    </Select>
                                 </div>
 
                                 <div className="flex items-center justify-between gap-2 rounded-md border bg-card p-3">
@@ -1142,6 +1175,32 @@ export default function SpecimensImport({
                                 </span>
                             </div>
                         )}
+
+                        {mapping.customer_name &&
+                            uploadData.headers[Number(mapping.customer_name)]
+                                ?.trim()
+                                .toLowerCase()
+                                .includes('empresa') && (
+                                <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                                    <span>
+                                        Atención: seleccionó la columna{' '}
+                                        <strong>
+                                            {
+                                                uploadData.headers[
+                                                    Number(
+                                                        mapping.customer_name,
+                                                    )
+                                                ]
+                                            }
+                                        </strong>{' '}
+                                        como cliente de la muestra. Si el
+                                        archivo contiene una columna{' '}
+                                        <strong>Paciente</strong>, asegúrese de
+                                        seleccionarla en su lugar.
+                                    </span>
+                                </div>
+                            )}
 
                         <Card>
                             <CardHeader className="pb-3">
@@ -1402,7 +1461,7 @@ export default function SpecimensImport({
                                     />
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                                     <div className="rounded-md border bg-card p-3">
                                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                                             <Microscope className="h-3.5 w-3.5 text-primary" />
@@ -1410,6 +1469,15 @@ export default function SpecimensImport({
                                         </div>
                                         <p className="mt-1 text-xl font-bold">
                                             {createdSpecimens.toLocaleString()}
+                                        </p>
+                                    </div>
+                                    <div className="rounded-md border bg-card p-3">
+                                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                            <RefreshCw className="h-3.5 w-3.5 text-indigo-600" />
+                                            Muestras actualizadas
+                                        </div>
+                                        <p className="mt-1 text-xl font-bold">
+                                            {updatedSpecimens.toLocaleString()}
                                         </p>
                                     </div>
                                     <div className="rounded-md border bg-card p-3">

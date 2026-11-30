@@ -20,6 +20,7 @@ export interface KanbanBoardProps {
     toggleSelectSpecimen: (id: number) => void;
     handleView: (specimen: Specimen) => void;
     handleAssignClick: (specimen: Specimen) => void;
+    handleCollaboratorClick?: (specimen: Specimen) => void;
     handleEdit: (specimen: Specimen) => void;
     handleLoadGroupAndOpenSheet: (groupId: number) => void;
     handleCancelClick: (specimen: Specimen) => void;
@@ -40,6 +41,7 @@ export function KanbanBoard({
     toggleSelectSpecimen,
     handleView,
     handleAssignClick,
+    handleCollaboratorClick,
     handleEdit,
     handleLoadGroupAndOpenSheet,
     handleCancelClick,
@@ -192,6 +194,9 @@ export function KanbanBoard({
                                 toggleSelectSpecimen={toggleSelectSpecimen}
                                 handleView={handleView}
                                 handleAssignClick={handleAssignClick}
+                                handleCollaboratorClick={
+                                    handleCollaboratorClick
+                                }
                                 handleEdit={handleEdit}
                                 handleLoadGroupAndOpenSheet={
                                     handleLoadGroupAndOpenSheet

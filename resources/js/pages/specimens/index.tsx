@@ -882,21 +882,21 @@ export default function SpecimensIndex({
         );
     };
 
-    const getSelectedSpecimens = () => {
+    const selectedSpecimens = useMemo(() => {
         const list: Specimen[] = [];
+        const seenIds = new Set<number>();
 
         for (const p of priorities) {
             for (const s of p.specimens || []) {
-                if (selectedIds.includes(s.id)) {
+                if (selectedIds.includes(s.id) && !seenIds.has(s.id)) {
+                    seenIds.add(s.id);
                     list.push(s);
                 }
             }
         }
 
         return list;
-    };
-
-    const selectedSpecimens = getSelectedSpecimens();
+    }, [priorities, selectedIds]);
     const hasOnlyTerminalSelected =
         selectedSpecimens.length > 0 &&
         selectedSpecimens.every((s) =>
@@ -2128,6 +2128,7 @@ export default function SpecimensIndex({
                         toggleSelectSpecimen={toggleSelectSpecimen}
                         handleView={handleView}
                         handleAssignClick={handleAssignClick}
+                        handleCollaboratorClick={handleCollaboratorClick}
                         handleEdit={handleEdit}
                         handleLoadGroupAndOpenSheet={
                             handleLoadGroupAndOpenSheet
@@ -2233,6 +2234,7 @@ export default function SpecimensIndex({
                 selectedSpecimens={selectedSpecimens}
                 open={isBulkAssignSheetOpen}
                 onOpenChange={setIsBulkAssignSheetOpen}
+                pathologists={pathologists}
                 onSuccess={() => {
                     setSelectedIds([]);
                     setIsSelectionMode(false);
@@ -2243,6 +2245,8 @@ export default function SpecimensIndex({
                 selectedSpecimens={selectedSpecimens}
                 open={isBulkCollaboratorSheetOpen}
                 onOpenChange={setIsBulkCollaboratorSheetOpen}
+                usersList={usersList}
+                pathologists={pathologists}
                 onSuccess={() => {
                     setSelectedIds([]);
                     setIsSelectionMode(false);
