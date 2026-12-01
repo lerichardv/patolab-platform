@@ -18,6 +18,7 @@ import {
     ArrowUp,
     ArrowDown,
     X,
+    CheckCircle2,
 } from 'lucide-react';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { toast } from 'sonner';
@@ -33,6 +34,7 @@ import {
 } from '@/components/date-range-picker';
 import InvoicePreviewDialog from '@/components/invoice-preview-dialog';
 import SelectSpecimenGroupDialog from '@/components/select-specimen-group-dialog';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -124,6 +126,8 @@ export interface Specimen {
     is_manual_delivery_date_intern_enabled?: boolean;
     delivery_date_intern_unit?: 'minutes' | 'hours' | 'days' | 'weeks' | null;
     delivery_date_intern_quantity?: number | null;
+    is_exact_search_match?: boolean;
+    exact_match_bypassed_filters?: boolean;
 }
 
 export interface PriorityPagination {
@@ -881,6 +885,27 @@ export default function SpecimensIndex({
             prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
         );
     };
+
+    const exactMatchSpecimen = useMemo(() => {
+        if (
+            searchQuery.trim().length < 4 ||
+            (filters.search || '').trim().length < 4
+        ) {
+            return null;
+        }
+
+        for (const p of priorities) {
+            const found = (p.specimens || []).find(
+                (s) => s.is_exact_search_match,
+            );
+
+            if (found) {
+                return found;
+            }
+        }
+
+        return null;
+    }, [priorities, searchQuery, filters.search]);
 
     const selectedSpecimens = useMemo(() => {
         const list: Specimen[] = [];
@@ -2116,28 +2141,52 @@ export default function SpecimensIndex({
                     data={['priorities', 'availableGroups']}
                     fallback={<KanbanBoardSkeleton />}
                 >
-                    <KanbanBoard
-                        priorities={priorities}
-                        setPriorities={setPriorities}
-                        initialPriorities={initialPriorities || []}
-                        deduplicateSpecimens={deduplicateSpecimens}
-                        loadingMoreByPriority={loadingMoreByPriority}
-                        auth={auth}
-                        isSelectionMode={isSelectionMode}
-                        selectedIds={selectedIds}
-                        toggleSelectSpecimen={toggleSelectSpecimen}
-                        handleView={handleView}
-                        handleAssignClick={handleAssignClick}
-                        handleCollaboratorClick={handleCollaboratorClick}
-                        handleEdit={handleEdit}
-                        handleLoadGroupAndOpenSheet={
-                            handleLoadGroupAndOpenSheet
-                        }
-                        handleCancelClick={handleCancelClick}
-                        handleDeleteClick={handleDeleteClick}
-                        handleSendReportClick={handleSendReportClick}
-                        handleLoadMore={handleLoadMore}
-                    />
+                    <>
+                        {exactMatchSpecimen && (
+                            <Alert className="border-primary/30 bg-primary/5 dark:border-primary/40 dark:bg-primary/10">
+                                <CheckCircle2 className="h-4 w-4 text-primary" />
+                                <AlertTitle className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+                                    <span>
+                                        Coincidencia exacta por código de
+                                        muestra
+                                    </span>
+                                    <Badge
+                                        variant="outline"
+                                        className="border-primary/30 bg-background font-mono text-xs font-bold text-primary"
+                                    >
+                                        {exactMatchSpecimen.sequence_code}
+                                    </Badge>
+                                </AlertTitle>
+                                <AlertDescription className="text-xs text-muted-foreground">
+                                    {exactMatchSpecimen.exact_match_bypassed_filters
+                                        ? 'Esta muestra no coincidía con los filtros activos (rango de fechas, estado u otros filtros), pero se muestra porque su código coincide exactamente con la búsqueda.'
+                                        : 'Esta muestra coincide exactamente con el código de muestra buscado.'}
+                                </AlertDescription>
+                            </Alert>
+                        )}
+                        <KanbanBoard
+                            priorities={priorities}
+                            setPriorities={setPriorities}
+                            initialPriorities={initialPriorities || []}
+                            deduplicateSpecimens={deduplicateSpecimens}
+                            loadingMoreByPriority={loadingMoreByPriority}
+                            auth={auth}
+                            isSelectionMode={isSelectionMode}
+                            selectedIds={selectedIds}
+                            toggleSelectSpecimen={toggleSelectSpecimen}
+                            handleView={handleView}
+                            handleAssignClick={handleAssignClick}
+                            handleCollaboratorClick={handleCollaboratorClick}
+                            handleEdit={handleEdit}
+                            handleLoadGroupAndOpenSheet={
+                                handleLoadGroupAndOpenSheet
+                            }
+                            handleCancelClick={handleCancelClick}
+                            handleDeleteClick={handleDeleteClick}
+                            handleSendReportClick={handleSendReportClick}
+                            handleLoadMore={handleLoadMore}
+                        />
+                    </>
                 </Deferred>
             </div>
 

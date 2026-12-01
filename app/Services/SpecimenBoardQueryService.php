@@ -97,7 +97,7 @@ class SpecimenBoardQueryService
         );
 
         $allPageIds = [];
-        $pageIdsByPriority = [];
+        $pageRowsByPriority = [];
         $paginationByPriority = [];
 
         foreach ($priorities as $priority) {
@@ -106,7 +106,7 @@ class SpecimenBoardQueryService
             $pageRows = $rows->slice(0, $perPage)->values();
             $pageIds = $pageRows->pluck('id')->all();
 
-            $pageIdsByPriority[$priority->id] = $pageIds;
+            $pageRowsByPriority[$priority->id] = $pageRows;
             $allPageIds = array_merge($allPageIds, $pageIds);
 
             $hasMore = $total > $perPage;
@@ -121,11 +121,11 @@ class SpecimenBoardQueryService
 
         $hydratedById = $this->hydrateSpecimensByIds($allPageIds, $forMyAssignments);
 
-        $priorities->each(function (Priority $priority) use ($pageIdsByPriority, $paginationByPriority, $hydratedById): void {
-            $orderedSpecimens = collect($pageIdsByPriority[$priority->id] ?? [])
-                ->map(fn (int $id) => $hydratedById->get($id))
-                ->filter()
-                ->values();
+        $priorities->each(function (Priority $priority) use ($pageRowsByPriority, $paginationByPriority, $hydratedById): void {
+            $orderedSpecimens = $this->mapRowsToHydratedSpecimens(
+                $pageRowsByPriority[$priority->id] ?? collect(),
+                $hydratedById,
+            );
 
             $priority->setRelation('specimens', $orderedSpecimens);
             $priority->setAttribute('pagination', $paginationByPriority[$priority->id]);
@@ -171,14 +171,11 @@ class SpecimenBoardQueryService
 
         $total = $rows->count();
         $offset = ($page - 1) * $perPage;
-        $pageIds = $rows->slice($offset, $perPage)->pluck('id')->all();
+        $pageRows = $rows->slice($offset, $perPage)->values();
+        $pageIds = $pageRows->pluck('id')->all();
 
         $hydratedById = $this->hydrateSpecimensByIds($pageIds, $forMyAssignments);
-        $orderedSpecimens = collect($pageIds)
-            ->map(fn (int $id) => $hydratedById->get($id))
-            ->filter()
-            ->values()
-            ->all();
+        $orderedSpecimens = $this->mapRowsToHydratedSpecimens($pageRows, $hydratedById)->all();
 
         $hasMore = ($offset + count($orderedSpecimens)) < $total;
 
@@ -301,62 +298,169 @@ class SpecimenBoardQueryService
         }
 
         $rawRows = $query->select($selectColumns)->toBase()->get();
+        $grouped = collect();
 
-        if ($rawRows->isEmpty()) {
-            return collect();
-        }
+        if ($rawRows->isNotEmpty()) {
+            $categoriesById = SpecimenCategory::query()
+                ->get(['id', 'unit', 'quantity', 'intern_unit', 'intern_quantity'])
+                ->keyBy('id');
 
-        $categoriesById = SpecimenCategory::query()
-            ->get(['id', 'unit', 'quantity', 'intern_unit', 'intern_quantity'])
-            ->keyBy('id');
+            $expiredOnly = (bool) ($filters['expired_only'] ?? false);
+            $sortOrder = ($filters['sort_order'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
+            $nowTimestamp = Carbon::now()->getTimestamp();
 
-        $expiredOnly = (bool) ($filters['expired_only'] ?? false);
-        $sortOrder = ($filters['sort_order'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
-        $nowTimestamp = Carbon::now()->getTimestamp();
+            $computedRows = [];
 
-        $computedRows = [];
+            foreach ($rawRows as $row) {
+                $dueMeta = $this->computeDueMetadata($row, $categoriesById, $nowTimestamp);
 
-        foreach ($rawRows as $row) {
-            $dueMeta = $this->computeDueMetadata($row, $categoriesById, $nowTimestamp);
+                if ($expiredOnly && ! $dueMeta['is_expired']) {
+                    continue;
+                }
 
-            if ($expiredOnly && ! $dueMeta['is_expired']) {
-                continue;
+                $row->due_timestamp = $dueMeta['timestamp'];
+                $row->created_timestamp = $row->created_at ? strtotime((string) $row->created_at) : 0;
+                $computedRows[] = $row;
             }
 
-            $row->due_timestamp = $dueMeta['timestamp'];
-            $row->created_timestamp = $row->created_at ? strtotime((string) $row->created_at) : 0;
-            $computedRows[] = $row;
+            $grouped = collect($computedRows)->groupBy('priority_id')->map(function (Collection $priorityRows) use ($sortOrder, $forMyAssignments): Collection {
+                $items = $priorityRows->all();
+
+                usort($items, function (object $a, object $b) use ($sortOrder, $forMyAssignments): int {
+                    if ($a->due_timestamp !== $b->due_timestamp) {
+                        return $sortOrder === 'asc'
+                            ? ($a->due_timestamp <=> $b->due_timestamp)
+                            : ($b->due_timestamp <=> $a->due_timestamp);
+                    }
+
+                    if (! $forMyAssignments) {
+                        $boardA = $a->board_order ?? PHP_INT_MAX;
+                        $boardB = $b->board_order ?? PHP_INT_MAX;
+                        if ($boardA !== $boardB) {
+                            return $boardA <=> $boardB;
+                        }
+                    }
+
+                    if ($a->created_timestamp !== $b->created_timestamp) {
+                        return $b->created_timestamp <=> $a->created_timestamp;
+                    }
+
+                    return $b->id <=> $a->id;
+                });
+
+                return collect($items);
+            });
         }
 
-        $grouped = collect($computedRows)->groupBy('priority_id');
+        if (! $forMyAssignments) {
+            $this->applyExactCodeSearchFallback($grouped, $filters, $priorityId);
+        }
 
-        return $grouped->map(function (Collection $priorityRows) use ($sortOrder, $forMyAssignments): Collection {
-            $items = $priorityRows->all();
+        return $grouped;
+    }
 
-            usort($items, function (object $a, object $b) use ($sortOrder, $forMyAssignments): int {
-                if ($a->due_timestamp !== $b->due_timestamp) {
-                    return $sortOrder === 'asc'
-                        ? ($a->due_timestamp <=> $b->due_timestamp)
-                        : ($b->due_timestamp <=> $a->due_timestamp);
+    /**
+     * Ensure an exact specimen sequence_code search match is always included on the Kanban board regardless of active filters.
+     *
+     * @param  Collection<int, Collection<int, object>>  $grouped
+     * @param  array<string, mixed>  $filters
+     */
+    protected function applyExactCodeSearchFallback(Collection $grouped, array $filters, ?int $priorityId): void
+    {
+        $search = trim((string) ($filters['search'] ?? ''));
+
+        if (mb_strlen($search) < self::MIN_SEARCH_LENGTH) {
+            return;
+        }
+
+        $exactSpecimen = $this->findExactCodeMatch($search);
+
+        if (! $exactSpecimen) {
+            return;
+        }
+
+        $targetPriorityId = (int) $exactSpecimen->priority_id;
+
+        if ($priorityId !== null && $targetPriorityId !== $priorityId) {
+            return;
+        }
+
+        $priorityRows = $grouped->get($targetPriorityId, collect());
+        $exactRow = null;
+        $otherRows = [];
+
+        foreach ($priorityRows as $row) {
+            if ((int) $row->id === (int) $exactSpecimen->id) {
+                $row->is_exact_search_match = true;
+                $row->exact_match_bypassed_filters = false;
+                $exactRow = $row;
+            } else {
+                $otherRows[] = $row;
+            }
+        }
+
+        if ($exactRow === null) {
+            $exactRow = (object) [
+                'id' => (int) $exactSpecimen->id,
+                'priority_id' => $targetPriorityId,
+                'is_exact_search_match' => true,
+                'exact_match_bypassed_filters' => true,
+            ];
+        }
+
+        $grouped->put($targetPriorityId, collect([$exactRow])->merge($otherRows)->values());
+    }
+
+    /**
+     * Find an active specimen matching the given sequence_code exactly (with case-insensitive fallback).
+     */
+    protected function findExactCodeMatch(string $search): ?object
+    {
+        $select = [
+            'specimen.id',
+            'specimen.priority_id',
+            'specimen.sequence_code',
+        ];
+
+        $exact = Specimen::query()
+            ->where('specimen.active', true)
+            ->where('specimen.sequence_code', $search)
+            ->toBase()
+            ->first($select);
+
+        if (! $exact) {
+            $exact = Specimen::query()
+                ->where('specimen.active', true)
+                ->whereRaw('LOWER(specimen.sequence_code) = ?', [mb_strtolower($search)])
+                ->toBase()
+                ->first($select);
+        }
+
+        return $exact;
+    }
+
+    /**
+     * Map lightweight page rows to hydrated Specimen models with exact-search-match flags attached.
+     *
+     * @param  Collection<int, object>  $pageRows
+     * @param  Collection<int, Specimen>  $hydratedById
+     * @return Collection<int, Specimen>
+     */
+    protected function mapRowsToHydratedSpecimens(Collection $pageRows, Collection $hydratedById): Collection
+    {
+        return $pageRows
+            ->map(function (object $row) use ($hydratedById): ?Specimen {
+                $specimen = $hydratedById->get((int) $row->id);
+
+                if ($specimen && ! empty($row->is_exact_search_match)) {
+                    $specimen->setAttribute('is_exact_search_match', true);
+                    $specimen->setAttribute('exact_match_bypassed_filters', (bool) ($row->exact_match_bypassed_filters ?? false));
                 }
 
-                if (! $forMyAssignments) {
-                    $boardA = $a->board_order ?? PHP_INT_MAX;
-                    $boardB = $b->board_order ?? PHP_INT_MAX;
-                    if ($boardA !== $boardB) {
-                        return $boardA <=> $boardB;
-                    }
-                }
-
-                if ($a->created_timestamp !== $b->created_timestamp) {
-                    return $b->created_timestamp <=> $a->created_timestamp;
-                }
-
-                return $b->id <=> $a->id;
-            });
-
-            return collect($items);
-        });
+                return $specimen;
+            })
+            ->filter()
+            ->values();
     }
 
     /**

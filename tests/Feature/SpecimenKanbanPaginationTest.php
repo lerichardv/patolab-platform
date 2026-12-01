@@ -435,3 +435,137 @@ test('updateOrder preserves unloaded items after loaded items without order coll
 
     expect($unloadedOrder)->toBeGreaterThan(2);
 });
+
+test('kanban search returns exact sequence_code match regardless of date range, status, or attribute filters', function () {
+    $otherType = SpecimenType::create([
+        'name' => 'Citología',
+        'code' => 'CIT',
+        'active' => true,
+    ]);
+    $otherExam = SpecimenTypeExamination::create([
+        'name' => 'Papanicolaou',
+        'specimen_type' => $otherType->id,
+        'active' => true,
+    ]);
+
+    // Older delivered specimen outside default status & date filters
+    $oldDeliveredSpecimen = Specimen::create([
+        'sequence_code' => 'CIT-6001-2025',
+        'customer' => $this->customer->id,
+        'priority_id' => $this->priorityHigh->id,
+        'specimen_type' => $otherType->id,
+        'specimen_type_examination' => $otherExam->id,
+        'specimen_category' => $this->category->id,
+        'referrer' => $this->referrer->id,
+        'status' => 'delivered',
+        'active' => true,
+    ]);
+    $oldDeliveredSpecimen->forceFill(['created_at' => now()->subMonths(6)])->save();
+
+    // Recent active specimen matching active filters
+    $currentSpecimen = Specimen::create([
+        'sequence_code' => 'BIO-6002-2026',
+        'customer' => $this->customer->id,
+        'priority_id' => $this->priorityNormal->id,
+        'specimen_type' => $this->specimenType->id,
+        'specimen_type_examination' => $this->examination->id,
+        'specimen_category' => $this->category->id,
+        'referrer' => $this->referrer->id,
+        'status' => 'received',
+        'active' => true,
+        'created_at' => now(),
+    ]);
+
+    // Inactive specimen must never appear even on exact sequence_code search
+    $inactiveSpecimen = Specimen::create([
+        'sequence_code' => 'CIT-9999-2025',
+        'customer' => $this->customer->id,
+        'priority_id' => $this->priorityHigh->id,
+        'specimen_type' => $otherType->id,
+        'specimen_type_examination' => $otherExam->id,
+        'specimen_category' => $this->category->id,
+        'referrer' => $this->referrer->id,
+        'status' => 'received',
+        'active' => false,
+    ]);
+
+    // 1. Exact code match bypasses date range, status, specimen type, examination, and expired_only filters
+    $exactBypassedResponse = $this->actingAs($this->user)
+        ->get(route('specimens.index', [
+            'search' => 'CIT-6001-2025',
+            'date_from' => now()->subDays(7)->toDateString(),
+            'date_to' => now()->toDateString(),
+            'status' => ['received'],
+            'specimen_type_id' => [$this->specimenType->id],
+            'examination_id' => [$this->examination->id],
+            'expired_only' => 1,
+        ]));
+
+    $exactBypassedResponse->assertSuccessful()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('priorities.0.pagination.total', 1)
+            ->where('priorities.0.specimens.0.id', $oldDeliveredSpecimen->id)
+            ->where('priorities.0.specimens.0.is_exact_search_match', true)
+            ->where('priorities.0.specimens.0.exact_match_bypassed_filters', true)
+        );
+
+    // 2. Case-insensitive exact match also bypasses restrictive filters
+    $caseInsensitiveResponse = $this->actingAs($this->user)
+        ->get(route('specimens.index', [
+            'search' => 'cit-6001-2025',
+            'date_from' => now()->subDays(7)->toDateString(),
+            'date_to' => now()->toDateString(),
+            'status' => ['received'],
+        ]));
+
+    $caseInsensitiveResponse->assertSuccessful()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('priorities.0.pagination.total', 1)
+            ->where('priorities.0.specimens.0.id', $oldDeliveredSpecimen->id)
+            ->where('priorities.0.specimens.0.is_exact_search_match', true)
+            ->where('priorities.0.specimens.0.exact_match_bypassed_filters', true)
+        );
+
+    // 3. Partial sequence_code search still respects filters (does not bypass)
+    $partialResponse = $this->actingAs($this->user)
+        ->get(route('specimens.index', [
+            'search' => 'CIT-6001',
+            'date_from' => now()->subDays(7)->toDateString(),
+            'date_to' => now()->toDateString(),
+            'status' => ['received'],
+        ]));
+
+    $partialResponse->assertSuccessful()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('priorities.0.pagination.total', 0)
+        );
+
+    // 4. Exact code match that satisfies active filters marks is_exact_search_match = true and exact_match_bypassed_filters = false
+    $exactInFilterResponse = $this->actingAs($this->user)
+        ->get(route('specimens.index', [
+            'search' => 'BIO-6002-2026',
+            'date_from' => now()->subDays(7)->toDateString(),
+            'date_to' => now()->toDateString(),
+            'status' => ['received'],
+        ]));
+
+    $exactInFilterResponse->assertSuccessful()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('priorities.1.pagination.total', 1)
+            ->where('priorities.1.specimens.0.id', $currentSpecimen->id)
+            ->where('priorities.1.specimens.0.is_exact_search_match', true)
+            ->where('priorities.1.specimens.0.exact_match_bypassed_filters', false)
+        );
+
+    // 5. Inactive specimen is not returned even on exact code search
+    $inactiveResponse = $this->actingAs($this->user)
+        ->get(route('specimens.index', [
+            'search' => $inactiveSpecimen->sequence_code,
+        ]));
+
+    $inactiveResponse->assertSuccessful()
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('priorities.0.pagination.total', 0)
+            ->where('priorities.1.pagination.total', 0)
+        );
+});

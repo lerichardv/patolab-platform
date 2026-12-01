@@ -4,6 +4,7 @@ import { es } from 'date-fns/locale';
 import {
     Ban,
     CalendarClock,
+    CheckCircle2,
     Edit2,
     FileText,
     Mail,
@@ -94,9 +95,11 @@ export function KanbanCard({
                     } ${
                         selectedIds.includes(specimen.id)
                             ? 'border-primary bg-primary/[0.02] ring-1 ring-primary/30'
-                            : specimen.users && specimen.users.length > 0
-                              ? 'dark:border-sky-850 border-sky-300/80 bg-sky-50/50 dark:bg-sky-950/20'
-                              : 'bg-card'
+                            : specimen.is_exact_search_match
+                              ? 'border-primary/60 bg-primary/[0.03] ring-1 ring-primary/30 dark:border-primary/50 dark:bg-primary/[0.06]'
+                              : specimen.users && specimen.users.length > 0
+                                ? 'dark:border-sky-850 border-sky-300/80 bg-sky-50/50 dark:bg-sky-950/20'
+                                : 'bg-card'
                     }`}
                 >
                     <div className="flex items-start gap-3">
@@ -447,25 +450,32 @@ export function KanbanCard({
                                 )}
                             </div>
                             <div className="mr-6 flex flex-col gap-1">
-                                {specimen.group?.name ? (
-                                    <div className="mb-1 flex items-start">
+                                <div className="mb-1 flex flex-wrap items-center gap-1">
+                                    {specimen.group?.name ? (
                                         <Badge
                                             variant="secondary"
                                             className="border-none bg-purple-500/10 px-1.5 py-0 text-[9px] font-semibold text-purple-600 hover:bg-purple-500/10 dark:bg-purple-500/20 dark:text-purple-300"
                                         >
                                             {specimen.group.name}
                                         </Badge>
-                                    </div>
-                                ) : (
-                                    <div className="mb-1 flex items-start">
+                                    ) : (
                                         <Badge
                                             variant="secondary"
                                             className="border-none bg-slate-500/10 px-1.5 py-0 text-[9px] font-semibold text-slate-600 hover:bg-slate-500/10 dark:bg-slate-500/20 dark:text-slate-400"
                                         >
                                             Individual
                                         </Badge>
-                                    </div>
-                                )}
+                                    )}
+                                    {specimen.is_exact_search_match && (
+                                        <Badge
+                                            variant="outline"
+                                            className="gap-1 border-primary/30 bg-primary/10 px-1.5 py-0 text-[9px] font-semibold text-primary"
+                                        >
+                                            <CheckCircle2 className="h-2.5 w-2.5" />
+                                            Coincidencia exacta
+                                        </Badge>
+                                    )}
+                                </div>
                                 <div className="text-sm font-medium">
                                     {specimen.customer_relation?.name}
                                 </div>
