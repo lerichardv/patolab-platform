@@ -10,11 +10,13 @@ import {
     ChevronDown,
     ChevronsUpDown,
     Check,
+    Layers,
     X,
 } from 'lucide-react';
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import {
+    bulkDestroy as bulkDestroyRules,
     index as rulesIndex,
     destroy as destroyRule,
 } from '@/actions/App/Http/Controllers/UserCommissionRuleController';
@@ -30,6 +32,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
     Command,
     CommandEmpty,
@@ -38,12 +41,22 @@ import {
     CommandItem,
     CommandList,
 } from '@/components/ui/command';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
     Popover,
     PopoverContent,
     PopoverTrigger,
 } from '@/components/ui/popover';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 
 import {
     Table,
@@ -60,6 +73,7 @@ interface User {
     id: number;
     name: string;
     email: string;
+    commission_exempt?: boolean;
 }
 
 interface SpecimenType {
@@ -76,14 +90,42 @@ interface SpecimenTypeExamination {
 interface CommissionRule {
     id: number;
     user_id: number;
+    participant_role?: 'pathologist' | 'collaborator' | 'both';
     specimen_type_id: number;
     specimen_type_examination_id: number;
     macroscopy_commission_enabled: boolean;
-    macroscopy_calculation_type: 'fixed' | 'percentage' | null;
+    macroscopy_calculation_type:
+        | 'none'
+        | 'fixed'
+        | 'percentage'
+        | 'mixed'
+        | null;
     macroscopy_commission_value: string;
+    macroscopy_percentage?: string;
+    macroscopy_split_among_pathologists?: boolean;
     microscopy_commission_enabled: boolean;
-    microscopy_calculation_type: 'fixed' | 'percentage' | null;
+    microscopy_calculation_type:
+        | 'none'
+        | 'fixed'
+        | 'percentage'
+        | 'mixed'
+        | null;
     microscopy_commission_value: string;
+    microscopy_percentage?: string;
+    microscopy_split_among_pathologists?: boolean;
+    collaborator_commission_enabled?: boolean;
+    collaborator_calculation_type?:
+        | 'none'
+        | 'fixed'
+        | 'percentage'
+        | 'mixed'
+        | null;
+    collaborator_fixed_amount?: string;
+    collaborator_percentage?: string;
+    applies_on_positive_cytology_only?: boolean;
+    positive_cytology_pathologist_pct?: string | null;
+    positive_cytology_collaborator_pct?: string | null;
+    positive_cytology_split?: boolean;
     user?: User;
     specimen_type?: SpecimenType;
     specimen_type_examination?: SpecimenTypeExamination;
@@ -192,16 +234,123 @@ export default function CommissionRulesIndex({
     filters,
 }: Props) {
     const { auth } = usePage<any>().props;
+    const canCreate = Boolean(
+        auth.permissions?.includes('user_commission_rules.create'),
+    );
+    const canEdit = Boolean(
+        auth.permissions?.includes('user_commission_rules.edit'),
+    );
+    const canDelete = Boolean(
+        auth.permissions?.includes('user_commission_rules.delete'),
+    );
+    const canUseSelectionMode = canEdit || canDelete;
+
     const [isSheetOpen, setIsSheetOpen] = useState(false);
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+    const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
+    const [isBulkDeleting, setIsBulkDeleting] = useState(false);
     const [selectedRule, setSelectedRule] = useState<CommissionRule | null>(
         null,
     );
     const [isDuplicateMode, setIsDuplicateMode] = useState(false);
+    const [isBulkEditMode, setIsBulkEditMode] = useState(false);
     const [ruleToDelete, setRuleToDelete] = useState<CommissionRule | null>(
         null,
     );
+    const [isSelectionMode, setIsSelectionMode] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<number[]>([]);
+    const [selectedRulesById, setSelectedRulesById] = useState<
+        Record<number, CommissionRule>
+    >({});
     const [search, setSearch] = useState(filters.search || '');
+
+    const currentRulesMap = useMemo(() => {
+        const map = new Map<number, CommissionRule>();
+        rules.data.forEach((r) => map.set(r.id, r));
+
+        return map;
+    }, [rules.data]);
+
+    const selectedRules = useMemo(() => {
+        return selectedIds
+            .map((id) => currentRulesMap.get(id) ?? selectedRulesById[id])
+            .filter((r): r is CommissionRule => Boolean(r));
+    }, [selectedIds, currentRulesMap, selectedRulesById]);
+
+    const visibleRuleIds = useMemo(() => {
+        return rules.data.map((r) => r.id);
+    }, [rules.data]);
+
+    const isAllVisibleSelected = useMemo(() => {
+        if (visibleRuleIds.length === 0) {
+            return false;
+        }
+
+        return visibleRuleIds.every((id) => selectedIds.includes(id));
+    }, [visibleRuleIds, selectedIds]);
+
+    const toggleSelectRule = useCallback((rule: CommissionRule) => {
+        setSelectedIds((prev) => {
+            const exists = prev.includes(rule.id);
+
+            if (exists) {
+                return prev.filter((id) => id !== rule.id);
+            }
+
+            return [...prev, rule.id];
+        });
+
+        setSelectedRulesById((prev) => {
+            if (prev[rule.id]) {
+                const next = { ...prev };
+                delete next[rule.id];
+
+                return next;
+            }
+
+            return {
+                ...prev,
+                [rule.id]: rule,
+            };
+        });
+    }, []);
+
+    const handleSelectAllVisible = useCallback(() => {
+        if (isAllVisibleSelected) {
+            setSelectedIds((prev) =>
+                prev.filter((id) => !visibleRuleIds.includes(id)),
+            );
+            setSelectedRulesById((prev) => {
+                const next = { ...prev };
+                visibleRuleIds.forEach((id) => {
+                    delete next[id];
+                });
+
+                return next;
+            });
+        } else {
+            setSelectedIds((prev) =>
+                Array.from(new Set([...prev, ...visibleRuleIds])),
+            );
+            setSelectedRulesById((prev) => {
+                const next = { ...prev };
+                rules.data.forEach((r) => {
+                    next[r.id] = r;
+                });
+
+                return next;
+            });
+        }
+    }, [isAllVisibleSelected, visibleRuleIds, rules.data]);
+
+    const handleSelectionModeToggle = useCallback((checked: boolean) => {
+        setIsSelectionMode(checked);
+
+        if (!checked) {
+            setSelectedIds([]);
+            setSelectedRulesById({});
+        }
+    }, []);
 
     const handleFilterChange = useCallback(
         (key: string, value: string) => {
@@ -330,18 +479,32 @@ export default function CommissionRulesIndex({
     const handleCreate = () => {
         setSelectedRule(null);
         setIsDuplicateMode(false);
+        setIsBulkEditMode(false);
         setIsSheetOpen(true);
     };
 
     const handleEdit = (rule: CommissionRule) => {
         setSelectedRule(rule);
         setIsDuplicateMode(false);
+        setIsBulkEditMode(false);
         setIsSheetOpen(true);
     };
 
     const handleDuplicate = (rule: CommissionRule) => {
         setSelectedRule(rule);
         setIsDuplicateMode(true);
+        setIsBulkEditMode(false);
+        setIsSheetOpen(true);
+    };
+
+    const handleBulkEdit = () => {
+        if (selectedRules.length === 0) {
+            return;
+        }
+
+        setSelectedRule(null);
+        setIsDuplicateMode(false);
+        setIsBulkEditMode(true);
         setIsSheetOpen(true);
     };
 
@@ -352,9 +515,23 @@ export default function CommissionRulesIndex({
 
     const confirmDelete = () => {
         if (ruleToDelete) {
-            router.delete(destroyRule(ruleToDelete.id).url, {
+            const deletedId = ruleToDelete.id;
+            router.delete(destroyRule(deletedId).url, {
                 onSuccess: () => {
                     toast.success('Regla de comisión eliminada correctamente');
+                    setSelectedIds((prev) =>
+                        prev.filter((id) => id !== deletedId),
+                    );
+                    setSelectedRulesById((prev) => {
+                        if (!prev[deletedId]) {
+                            return prev;
+                        }
+
+                        const next = { ...prev };
+                        delete next[deletedId];
+
+                        return next;
+                    });
                     setIsDeleteDialogOpen(false);
                 },
                 onError: (errors: any) => {
@@ -368,12 +545,49 @@ export default function CommissionRulesIndex({
         }
     };
 
+    const confirmBulkDelete = () => {
+        if (selectedIds.length === 0 || isBulkDeleting) {
+            return;
+        }
+
+        const count = selectedIds.length;
+        setIsBulkDeleting(true);
+
+        router.delete(bulkDestroyRules().url, {
+            data: { ids: selectedIds },
+            preserveScroll: true,
+            onSuccess: () => {
+                toast.success(
+                    count === 1
+                        ? 'Regla de comisión eliminada correctamente'
+                        : `${count} reglas de comisión eliminadas correctamente`,
+                );
+                setSelectedIds([]);
+                setSelectedRulesById({});
+                setIsSelectionMode(false);
+                setIsBulkDeleteDialogOpen(false);
+            },
+            onError: (errors: Record<string, string>) => {
+                toast.error(
+                    errors.error ||
+                        errors.ids ||
+                        'No se pudieron eliminar las reglas seleccionadas.',
+                );
+            },
+            onFinish: () => {
+                setIsBulkDeleting(false);
+            },
+        });
+    };
+
     const renderCommissionCell = (
         enabled: boolean,
-        type: string | null,
-        value: string,
+        type: string | null | undefined,
+        fixedValue: string | undefined,
+        pctValue?: string | undefined,
+        splitAmong?: boolean,
     ) => {
-        if (!enabled) {
+        if (!enabled || type === 'none') {
             return (
                 <span className="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-800 dark:bg-gray-800/30 dark:text-gray-400">
                     Deshabilitado
@@ -381,20 +595,37 @@ export default function CommissionRulesIndex({
             );
         }
 
-        const formattedValue = parseFloat(value).toLocaleString('es-HN', {
+        const fixedFormatted = parseFloat(fixedValue || '0').toLocaleString(
+            'es-HN',
+            {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+            },
+        );
+        const pctNum = parseFloat(pctValue || '0');
+        const resolvedPct =
+            pctNum > 0
+                ? pctNum
+                : type === 'percentage'
+                  ? parseFloat(fixedValue || '0')
+                  : 0;
+        const pctFormatted = resolvedPct.toLocaleString('es-HN', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
         });
 
+        let summary = `Fijo: L. ${fixedFormatted}`;
+
+        if (type === 'percentage') {
+            summary = `${pctFormatted}%${splitAmong ? ' (÷ Patólogos)' : ''}`;
+        } else if (type === 'mixed') {
+            summary = `Mixto: L. ${fixedFormatted} + ${pctFormatted}%${splitAmong ? ' (÷)' : ''}`;
+        }
+
         return (
             <div className="flex flex-col items-start gap-1">
-                <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
-                    Habilitado
-                </span>
-                <span className="text-xs font-semibold text-muted-foreground">
-                    {type === 'fixed'
-                        ? `Fijo: L. ${formattedValue}`
-                        : `Porcentaje: ${formattedValue}%`}
+                <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400">
+                    {summary}
                 </span>
             </div>
         );
@@ -445,9 +676,7 @@ export default function CommissionRulesIndex({
                             tipos de muestras y exámenes.
                         </p>
                     </div>
-                    {auth.permissions?.includes(
-                        'user_commission_rules.create',
-                    ) && (
+                    {canCreate && (
                         <Button
                             onClick={handleCreate}
                             className="h-10 w-full px-5 text-sm md:w-auto"
@@ -537,10 +766,141 @@ export default function CommissionRulesIndex({
                     </div>
                 </div>
 
+                {/* Selection Mode & Bulk Actions Bar */}
+                {canUseSelectionMode && (
+                    <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
+                        <div
+                            className="flex h-10 w-fit shrink-0 cursor-pointer items-center gap-2 rounded-md border bg-card px-3 shadow-xs transition-colors select-none hover:bg-accent/45"
+                            onClick={() =>
+                                handleSelectionModeToggle(!isSelectionMode)
+                            }
+                        >
+                            <span className="text-sm font-medium">
+                                Seleccionar
+                            </span>
+                            <Switch
+                                checked={isSelectionMode}
+                                onCheckedChange={handleSelectionModeToggle}
+                                onClick={(e) => e.stopPropagation()}
+                            />
+                        </div>
+
+                        {isSelectionMode && (
+                            <div className="flex w-full flex-1 animate-in flex-col justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50 p-2 px-3 duration-200 select-none fade-in slide-in-from-top-2 sm:flex-row sm:items-center sm:p-0 sm:py-2 sm:pr-2 sm:pl-3 dark:border-border/60 dark:bg-muted/10">
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:flex-nowrap sm:text-sm">
+                                    <span>
+                                        <span className="font-semibold text-primary">
+                                            {selectedIds.length}
+                                        </span>{' '}
+                                        <span>
+                                            {selectedIds.length === 1
+                                                ? 'regla seleccionada'
+                                                : 'reglas seleccionadas'}
+                                        </span>
+                                    </span>
+                                    {visibleRuleIds.length > 0 && (
+                                        <>
+                                            <span className="text-muted-foreground/30">
+                                                |
+                                            </span>
+                                            <Button
+                                                type="button"
+                                                variant="link"
+                                                onClick={handleSelectAllVisible}
+                                                className="h-auto p-0 text-xs font-semibold text-primary transition-colors hover:text-primary/80 sm:text-sm"
+                                            >
+                                                <span className="sm:hidden">
+                                                    {isAllVisibleSelected
+                                                        ? 'Deseleccionar'
+                                                        : 'Seleccionar todas'}
+                                                </span>
+                                                <span className="hidden sm:inline">
+                                                    {isAllVisibleSelected
+                                                        ? 'Deseleccionar todas'
+                                                        : 'Seleccionar todas'}
+                                                </span>
+                                            </Button>
+                                        </>
+                                    )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button
+                                                disabled={
+                                                    selectedIds.length === 0
+                                                }
+                                                className="flex h-8 w-full items-center gap-2 px-3 text-xs sm:w-auto sm:px-4"
+                                            >
+                                                <Layers className="h-4 w-4" />{' '}
+                                                Acciones en Bulk{' '}
+                                                <ChevronDown className="h-4 w-4" />
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent
+                                            align="end"
+                                            className="w-56"
+                                        >
+                                            <DropdownMenuLabel>
+                                                Acciones en Lote
+                                            </DropdownMenuLabel>
+                                            <DropdownMenuSeparator />
+
+                                            {canEdit && (
+                                                <DropdownMenuItem
+                                                    onClick={handleBulkEdit}
+                                                    className="cursor-pointer"
+                                                >
+                                                    <Edit2 className="mr-2 h-4 w-4" />
+                                                    <span>
+                                                        Editar reglas
+                                                        seleccionadas
+                                                    </span>
+                                                </DropdownMenuItem>
+                                            )}
+
+                                            {canEdit && canDelete && (
+                                                <DropdownMenuSeparator />
+                                            )}
+
+                                            {canDelete && (
+                                                <DropdownMenuItem
+                                                    onClick={() =>
+                                                        setIsBulkDeleteDialogOpen(
+                                                            true,
+                                                        )
+                                                    }
+                                                    className="cursor-pointer text-destructive focus:text-destructive"
+                                                >
+                                                    <Trash2 className="mr-2 h-4 w-4" />
+                                                    <span>
+                                                        Eliminar seleccionadas
+                                                    </span>
+                                                </DropdownMenuItem>
+                                            )}
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 <div className="rounded-md border bg-card">
                     <Table>
                         <TableHeader>
                             <TableRow>
+                                {isSelectionMode && (
+                                    <TableHead className="w-[50px] text-center">
+                                        <Checkbox
+                                            checked={isAllVisibleSelected}
+                                            onCheckedChange={
+                                                handleSelectAllVisible
+                                            }
+                                            aria-label="Seleccionar todas las reglas visibles"
+                                        />
+                                    </TableHead>
+                                )}
                                 <TableHead>
                                     {renderSortHeader('name', 'Usuario')}
                                 </TableHead>
@@ -555,6 +915,7 @@ export default function CommissionRulesIndex({
                                 </TableHead>
                                 <TableHead>Comisión Macroscopía</TableHead>
                                 <TableHead>Comisión Microscopía</TableHead>
+                                <TableHead>Colaborador / Citología +</TableHead>
                                 <TableHead className="text-right">
                                     Acciones
                                 </TableHead>
@@ -564,23 +925,70 @@ export default function CommissionRulesIndex({
                             {rules.data.length === 0 ? (
                                 <TableRow>
                                     <TableCell
-                                        colSpan={6}
-                                        className="h-24 text-center"
+                                        colSpan={isSelectionMode ? 8 : 7}
+                                        className="h-24 text-center text-muted-foreground"
                                     >
                                         No se encontraron reglas de comisión.
                                     </TableCell>
                                 </TableRow>
                             ) : (
                                 rules.data.map((rule) => (
-                                    <TableRow key={rule.id}>
+                                    <TableRow
+                                        key={rule.id}
+                                        className={cn(
+                                            isSelectionMode &&
+                                                'cursor-pointer transition-colors hover:bg-muted/30',
+                                            isSelectionMode &&
+                                                selectedIds.includes(rule.id) &&
+                                                'border-primary/20 bg-primary/[0.04] hover:bg-primary/[0.06]',
+                                        )}
+                                        onClick={() => {
+                                            if (isSelectionMode) {
+                                                toggleSelectRule(rule);
+                                            }
+                                        }}
+                                    >
+                                        {isSelectionMode && (
+                                            <TableCell
+                                                className="w-[50px] text-center"
+                                                onClick={(e) =>
+                                                    e.stopPropagation()
+                                                }
+                                            >
+                                                <Checkbox
+                                                    checked={selectedIds.includes(
+                                                        rule.id,
+                                                    )}
+                                                    onCheckedChange={() =>
+                                                        toggleSelectRule(rule)
+                                                    }
+                                                    aria-label={`Seleccionar regla de ${rule.user?.name || 'usuario'}`}
+                                                />
+                                            </TableCell>
+                                        )}
                                         <TableCell>
-                                            <div className="flex flex-col">
-                                                <span className="font-semibold text-foreground">
-                                                    {rule.user?.name ||
-                                                        'Desconocido'}
-                                                </span>
+                                            <div className="flex flex-col gap-0.5">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className="font-semibold text-foreground">
+                                                        {rule.user?.name ||
+                                                            'Desconocido'}
+                                                    </span>
+                                                    {rule.user
+                                                        ?.commission_exempt && (
+                                                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                                            Exento
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <span className="text-xs text-muted-foreground">
-                                                    {rule.user?.email || ''}
+                                                    {rule.participant_role ===
+                                                    'collaborator'
+                                                        ? 'Colaborador'
+                                                        : rule.participant_role ===
+                                                            'both'
+                                                          ? 'Patólogo / Colaborador'
+                                                          : 'Patólogo'}{' '}
+                                                    · {rule.user?.email || ''}
                                                 </span>
                                             </div>
                                         </TableCell>
@@ -597,6 +1005,8 @@ export default function CommissionRulesIndex({
                                                 rule.macroscopy_commission_enabled,
                                                 rule.macroscopy_calculation_type,
                                                 rule.macroscopy_commission_value,
+                                                rule.macroscopy_percentage,
+                                                rule.macroscopy_split_among_pathologists,
                                             )}
                                         </TableCell>
                                         <TableCell>
@@ -604,13 +1014,67 @@ export default function CommissionRulesIndex({
                                                 rule.microscopy_commission_enabled,
                                                 rule.microscopy_calculation_type,
                                                 rule.microscopy_commission_value,
+                                                rule.microscopy_percentage,
+                                                rule.microscopy_split_among_pathologists,
                                             )}
                                         </TableCell>
-                                        <TableCell className="text-right">
+                                        <TableCell>
+                                            <div className="flex flex-col gap-1">
+                                                {rule.collaborator_commission_enabled ? (
+                                                    renderCommissionCell(
+                                                        true,
+                                                        rule.collaborator_calculation_type,
+                                                        rule.collaborator_fixed_amount,
+                                                        rule.collaborator_percentage,
+                                                        false,
+                                                    )
+                                                ) : (
+                                                    <span className="text-xs text-muted-foreground">
+                                                        —
+                                                    </span>
+                                                )}
+                                                {(Number(
+                                                    rule.positive_cytology_pathologist_pct ||
+                                                        0,
+                                                ) > 0 ||
+                                                    Number(
+                                                        rule.positive_cytology_collaborator_pct ||
+                                                            0,
+                                                    ) > 0) && (
+                                                    <span className="inline-flex w-fit items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                                                        Cit. +:{' '}
+                                                        {Number(
+                                                            rule.positive_cytology_pathologist_pct ||
+                                                                0,
+                                                        ) > 0
+                                                            ? `Pat ${rule.positive_cytology_pathologist_pct}%`
+                                                            : ''}
+                                                        {Number(
+                                                            rule.positive_cytology_pathologist_pct ||
+                                                                0,
+                                                        ) > 0 &&
+                                                        Number(
+                                                            rule.positive_cytology_collaborator_pct ||
+                                                                0,
+                                                        ) > 0
+                                                            ? ' / '
+                                                            : ''}
+                                                        {Number(
+                                                            rule.positive_cytology_collaborator_pct ||
+                                                                0,
+                                                        ) > 0
+                                                            ? `Col ${rule.positive_cytology_collaborator_pct}%`
+                                                            : ''}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </TableCell>
+                                        <TableCell
+                                            className="text-right"
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
                                             <div className="flex justify-end gap-2">
-                                                {auth.permissions?.includes(
-                                                    'user_commission_rules.create',
-                                                ) && (
+                                                {canCreate && (
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"
@@ -624,9 +1088,7 @@ export default function CommissionRulesIndex({
                                                         <Copy className="h-4 w-4" />
                                                     </Button>
                                                 )}
-                                                {auth.permissions?.includes(
-                                                    'user_commission_rules.edit',
-                                                ) && (
+                                                {canEdit && (
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"
@@ -638,9 +1100,7 @@ export default function CommissionRulesIndex({
                                                         <Edit2 className="h-4 w-4" />
                                                     </Button>
                                                 )}
-                                                {auth.permissions?.includes(
-                                                    'user_commission_rules.delete',
-                                                ) && (
+                                                {canDelete && (
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"
@@ -675,13 +1135,28 @@ export default function CommissionRulesIndex({
             </div>
 
             <CommissionRuleSheet
-                rule={selectedRule}
+                rule={isBulkEditMode ? null : selectedRule}
+                bulkRules={isBulkEditMode ? selectedRules : null}
                 users={users}
                 specimenTypes={specimenTypes}
                 examinations={examinations}
-                isDuplicate={isDuplicateMode}
+                isDuplicate={isBulkEditMode ? false : isDuplicateMode}
                 open={isSheetOpen}
-                onOpenChange={setIsSheetOpen}
+                onOpenChange={(open) => {
+                    setIsSheetOpen(open);
+
+                    if (!open) {
+                        setIsBulkEditMode(false);
+                    }
+                }}
+                onSuccess={() => {
+                    if (isBulkEditMode) {
+                        setSelectedIds([]);
+                        setSelectedRulesById({});
+                        setIsSelectionMode(false);
+                        setIsBulkEditMode(false);
+                    }
+                }}
             />
 
             <AlertDialog
@@ -713,6 +1188,101 @@ export default function CommissionRulesIndex({
                             className="bg-destructive text-white hover:bg-destructive/90"
                         >
                             Eliminar
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog
+                open={isBulkDeleteDialogOpen}
+                onOpenChange={(open) => {
+                    if (!isBulkDeleting) {
+                        setIsBulkDeleteDialogOpen(open);
+                    }
+                }}
+            >
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>
+                            ¿Eliminar {selectedIds.length}{' '}
+                            {selectedIds.length === 1
+                                ? 'regla de comisión'
+                                : 'reglas de comisión'}
+                            ?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription asChild>
+                            <div className="space-y-3 text-sm text-muted-foreground">
+                                <p>
+                                    Esta acción eliminará de forma permanente{' '}
+                                    {selectedIds.length === 1 ? (
+                                        <>
+                                            la <strong>1 regla</strong> de
+                                            comisión seleccionada
+                                        </>
+                                    ) : (
+                                        <>
+                                            las{' '}
+                                            <strong>
+                                                {selectedIds.length} reglas
+                                            </strong>{' '}
+                                            de comisión seleccionadas
+                                        </>
+                                    )}
+                                    . Esta acción no se puede deshacer.
+                                </p>
+                                {selectedRules.length > 0 && (
+                                    <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-border bg-muted/40 p-2.5 text-xs">
+                                        {selectedRules
+                                            .slice(0, 6)
+                                            .map((item) => (
+                                                <div
+                                                    key={item.id}
+                                                    className="flex items-center justify-between gap-2 text-foreground"
+                                                >
+                                                    <span className="truncate font-medium">
+                                                        {item.user?.name ||
+                                                            `Usuario #${item.user_id}`}
+                                                    </span>
+                                                    <span className="shrink-0 truncate text-muted-foreground">
+                                                        {item.specimen_type
+                                                            ?.name ||
+                                                            `#${item.specimen_type_id}`}{' '}
+                                                        ·{' '}
+                                                        {item
+                                                            .specimen_type_examination
+                                                            ?.name ||
+                                                            `#${item.specimen_type_examination_id}`}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        {selectedRules.length > 6 && (
+                                            <p className="pt-1 text-center font-medium text-muted-foreground">
+                                                y {selectedRules.length - 6}{' '}
+                                                {selectedRules.length - 6 === 1
+                                                    ? 'regla más'
+                                                    : 'reglas más'}
+                                                ...
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={isBulkDeleting}>
+                            Cancelar
+                        </AlertDialogCancel>
+                        <AlertDialogAction
+                            disabled={isBulkDeleting}
+                            onClick={(e) => {
+                                e.preventDefault();
+                                confirmBulkDelete();
+                            }}
+                            className="bg-destructive text-white hover:bg-destructive/90"
+                        >
+                            {isBulkDeleting && <Spinner className="mr-2" />}
+                            Eliminar ({selectedIds.length})
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

@@ -30,19 +30,27 @@ import {
     store as storeSpecimen,
     update as updateSpecimen,
 } from '@/actions/App/Http/Controllers/SpecimenController';
+import {
+    regenerate as regenerateSequenceCode,
+    reserve as reserveSequenceCode,
+} from '@/actions/App/Http/Controllers/SpecimenSequenceController';
 import AsyncCustomerCombobox from '@/components/async-customer-combobox';
 import type { CustomerOption } from '@/components/async-customer-combobox';
 import BlockedPaymentAlertDialog from '@/components/blocked-payment-alert-dialog';
 import { DeliveryDatePreview } from '@/components/delivery-date-preview';
 import FormCombobox from '@/components/form-combobox';
 import HeadingSheet from '@/components/heading-sheet';
+import SpecimenExamChangePriceAlertDialog from '@/components/specimen-exam-change-price-alert-dialog';
+import SpecimenInvoiceSummaryAlertDialog from '@/components/specimen-invoice-summary-alert-dialog';
+import SpecimenRegenerateConfirmAlertDialog from '@/components/specimen-regenerate-confirm-alert-dialog';
+import {
+    RegenerateSequenceCodeButton,
+    RegenerateSequenceCodeDialog,
+} from '@/components/specimens/regenerate-sequence-code-dialog';
 import {
     QuickStickerButton,
     StickerPrintDropdown,
 } from '@/components/stickers';
-import SpecimenExamChangePriceAlertDialog from '@/components/specimen-exam-change-price-alert-dialog';
-import SpecimenInvoiceSummaryAlertDialog from '@/components/specimen-invoice-summary-alert-dialog';
-import SpecimenRegenerateConfirmAlertDialog from '@/components/specimen-regenerate-confirm-alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -338,6 +346,12 @@ export default function SpecimenForm({
     const [isFacturating, setIsFacturating] = React.useState(false);
     const [isPaymentSheetOpen, setIsPaymentSheetOpen] = React.useState(false);
     const [isReservingCode, setIsReservingCode] = React.useState(false);
+    const isReservingCodeRef = React.useRef(false);
+    const [showRegenerateCodeDialog, setShowRegenerateCodeDialog] =
+        React.useState(false);
+    const [isRegeneratingCode, setIsRegeneratingCode] = React.useState(false);
+    const [hasReservedCodeConflict, setHasReservedCodeConflict] =
+        React.useState(false);
 
     const [currentStep, setCurrentStep] = React.useState(1);
     const [searchQuery, setSearchQuery] = React.useState('');
@@ -1517,10 +1531,15 @@ export default function SpecimenForm({
                 return;
             }
 
+            if (isReservingCodeRef.current) {
+                return;
+            }
+
+            isReservingCodeRef.current = true;
             setIsReservingCode(true);
 
             try {
-                const response = await axios.post('/specimens/reserve-code', {
+                const response = await axios.post(reserveSequenceCode().url, {
                     specimen_type_id: parseInt(data.specimen_type),
                     location_id: activeLocationId
                         ? parseInt(activeLocationId.toString())
@@ -1530,6 +1549,8 @@ export default function SpecimenForm({
                     ...d,
                     reserved_code: response.data.code,
                 }));
+                setHasReservedCodeConflict(false);
+                clearErrors('reserved_code');
                 setCurrentStep(2);
             } catch (error: any) {
                 console.error('Error reserving code:', error);
@@ -1538,8 +1559,44 @@ export default function SpecimenForm({
                     'Error al reservar el código de secuencia.';
                 toast.error(errMsg);
             } finally {
+                isReservingCodeRef.current = false;
                 setIsReservingCode(false);
             }
+        }
+    };
+
+    const handleRegenerateReservedCode = async () => {
+        if (!data.specimen_type || isRegeneratingCode) {
+            return;
+        }
+
+        setIsRegeneratingCode(true);
+
+        try {
+            const response = await axios.post(regenerateSequenceCode().url, {
+                specimen_type_id: parseInt(data.specimen_type, 10),
+                location_id: activeLocationId
+                    ? parseInt(activeLocationId.toString(), 10)
+                    : null,
+                previous_code: data.reserved_code || null,
+            });
+            const nextCode: string = response.data.code;
+            setData((d) => ({
+                ...d,
+                reserved_code: nextCode,
+            }));
+            setHasReservedCodeConflict(false);
+            clearErrors('reserved_code');
+            setShowRegenerateCodeDialog(false);
+            toast.success(`Nuevo código de muestra asignado: ${nextCode}`);
+        } catch (error: any) {
+            console.error('Error regenerating code:', error);
+            const errMsg =
+                error.response?.data?.message ||
+                'Error al regenerar el código de secuencia.';
+            toast.error(errMsg);
+        } finally {
+            setIsRegeneratingCode(false);
         }
     };
 
@@ -1763,6 +1820,15 @@ export default function SpecimenForm({
             onError: (err: any) => {
                 setIsFacturating(false);
                 console.error('Error al guardar la muestra:', err);
+
+                if (err?.reserved_code) {
+                    setHasReservedCodeConflict(true);
+                    toast.error(err.reserved_code as string, {
+                        duration: 8000,
+                    });
+
+                    return;
+                }
 
                 if (err && Object.keys(err).length > 0) {
                     const firstError = Object.values(err)[0] as string;
@@ -2635,6 +2701,9 @@ export default function SpecimenForm({
                                                                             reserved_code:
                                                                                 '',
                                                                         }),
+                                                                    );
+                                                                    setHasReservedCodeConflict(
+                                                                        false,
                                                                     );
                                                                 }}
                                                             >
@@ -4309,15 +4378,58 @@ export default function SpecimenForm({
                 {(!specimen || unlockedFullSteps) && currentStep === 2 && (
                     <>
                         {data.reserved_code && (
-                            <div className="mb-4 flex items-center justify-between rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300">
-                                <span className="flex items-center gap-2 text-xs font-semibold">
-                                    <Tag className="h-4 w-4 shrink-0 text-emerald-500" />
-                                    Código de Muestra Reservado:
-                                </span>
-                                <div className="flex items-center gap-2">
-                                    <span className="rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 font-mono text-xs font-bold text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400">
+                            <div
+                                className={cn(
+                                    'mb-4 flex flex-col gap-2 rounded-lg border p-3 transition-colors sm:flex-row sm:items-center sm:justify-between',
+                                    hasReservedCodeConflict
+                                        ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                        : 'border-emerald-500/20 bg-emerald-500/5 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300',
+                                )}
+                            >
+                                <div className="flex flex-col gap-0.5">
+                                    <span className="flex items-center gap-2 text-xs font-semibold">
+                                        <Tag
+                                            className={cn(
+                                                'h-4 w-4 shrink-0',
+                                                hasReservedCodeConflict
+                                                    ? 'text-destructive'
+                                                    : 'text-emerald-500',
+                                            )}
+                                        />
+                                        {hasReservedCodeConflict
+                                            ? 'Código Reservado en Conflicto:'
+                                            : 'Código de Muestra Reservado:'}
+                                    </span>
+                                    {hasReservedCodeConflict && (
+                                        <span className="text-[11px] font-medium text-destructive">
+                                            Este código ya fue asignado a otra
+                                            muestra. Presione
+                                            &quot;Regenerar&quot; para obtener
+                                            uno nuevo y vuelva a guardar.
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                        className={cn(
+                                            'rounded border px-2 py-0.5 font-mono text-xs font-bold',
+                                            hasReservedCodeConflict
+                                                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                                                : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400',
+                                        )}
+                                    >
                                         {data.reserved_code}
                                     </span>
+                                    <RegenerateSequenceCodeButton
+                                        onClick={() =>
+                                            setShowRegenerateCodeDialog(true)
+                                        }
+                                        hasConflict={hasReservedCodeConflict}
+                                        disabled={
+                                            isRegeneratingCode || isFacturating
+                                        }
+                                        label="Regenerar"
+                                    />
                                     <QuickStickerButton
                                         type="frasco"
                                         specimenId={specimen?.id}
@@ -5684,6 +5796,14 @@ export default function SpecimenForm({
                 open={showExamChangePricePrompt}
                 onOpenChange={setShowExamChangePricePrompt}
                 onConfirm={handleConfirmExamChangePrompt}
+            />
+
+            <RegenerateSequenceCodeDialog
+                open={showRegenerateCodeDialog}
+                onOpenChange={setShowRegenerateCodeDialog}
+                currentCode={data.reserved_code || null}
+                isLoading={isRegeneratingCode}
+                onConfirm={handleRegenerateReservedCode}
             />
         </>
     );

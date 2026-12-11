@@ -185,7 +185,35 @@ test('user with specimens.finalize permission can transition specimen to finaliz
         'user_signature' => 'signatures/dummy.png',
     ]);
 
-    // Assign to specimen
+    // Assign to specimen and pre-approve commissions so permission check is isolated
+    $this->specimen->users()->attach($user->id, [
+        'macroscopy_access' => true,
+        'microscopy_access' => true,
+    ]);
+    $this->specimen->update(['commissions_configured_at' => now()]);
+
+    $response = $this->actingAs($user)->post(
+        route('specimens.report-editor.transition-state', $this->specimen->sequence_code),
+        ['status' => 'finalized']
+    );
+
+    $response->assertRedirect();
+    $response->assertSessionHasNoErrors();
+
+    $this->specimen->refresh();
+    expect($this->specimen->status)->toBe('finalized');
+});
+
+test('user with specimens.finalize can finalize without approved commissions', function () {
+    $pdfServiceMock = Mockery::mock(ReportPdfService::class);
+    $pdfServiceMock->shouldReceive('generateAndStoreReport')->andReturn('reports/dummy.pdf');
+    app()->instance(ReportPdfService::class, $pdfServiceMock);
+
+    $user = User::factory()->create([
+        'role_id' => $this->pathologistRole->id,
+        'user_signature' => 'signatures/dummy.png',
+    ]);
+
     $this->specimen->users()->attach($user->id, [
         'macroscopy_access' => true,
         'microscopy_access' => true,
@@ -200,5 +228,6 @@ test('user with specimens.finalize permission can transition specimen to finaliz
     $response->assertSessionHasNoErrors();
 
     $this->specimen->refresh();
-    expect($this->specimen->status)->toBe('finalized');
+    expect($this->specimen->status)->toBe('finalized')
+        ->and($this->specimen->commissions_approved_at)->toBeNull();
 });

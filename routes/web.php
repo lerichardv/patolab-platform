@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AiAssistantController;
+use App\Http\Controllers\AttendanceClockController;
 use App\Http\Controllers\CaiRangeController;
 use App\Http\Controllers\CreditController;
 use App\Http\Controllers\CustomerController;
@@ -27,6 +28,10 @@ use App\Http\Controllers\MyAssignmentController;
 use App\Http\Controllers\MySpecimenTypeTemplateController;
 use App\Http\Controllers\MyWorkOrderController;
 use App\Http\Controllers\PathologistFormDataController;
+use App\Http\Controllers\PayrollAttendanceController;
+use App\Http\Controllers\PayrollSettingsController;
+use App\Http\Controllers\PayrollSummaryController;
+use App\Http\Controllers\PayrollVacationController;
 use App\Http\Controllers\PriceQuoteController;
 use App\Http\Controllers\PriceQuoteFormDataController;
 use App\Http\Controllers\ProductController;
@@ -39,6 +44,7 @@ use App\Http\Controllers\Reports\CreditGroupReportController;
 use App\Http\Controllers\Reports\CuttingsReportController;
 use App\Http\Controllers\Reports\DeliveryReportController;
 use App\Http\Controllers\Reports\KeywordSearchReportController;
+use App\Http\Controllers\Reports\UserActivityReportController;
 use App\Http\Controllers\ReportVerificationController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\SequenceController;
@@ -58,6 +64,7 @@ use App\Http\Controllers\StorageController;
 use App\Http\Controllers\UserCommissionController;
 use App\Http\Controllers\UserCommissionRuleController;
 use App\Http\Controllers\UserController;
+use App\Http\Controllers\UserDeductionController;
 use App\Http\Controllers\WorkOrderController;
 use App\Http\Controllers\WorkOrderDeliveryNoteController;
 use App\Http\Controllers\WorkOrderTaskController;
@@ -134,11 +141,17 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
         return response()->json($department->municipalities()->orderBy('name')->get());
     })->name('departments.municipalities.index');
     Route::resource('users', UserController::class);
+    Route::put('user-commission-rules/bulk-update', [UserCommissionRuleController::class, 'bulkUpdate'])->name('user-commission-rules.bulk-update');
+    Route::delete('user-commission-rules/bulk-delete', [UserCommissionRuleController::class, 'bulkDestroy'])->name('user-commission-rules.bulk-delete');
     Route::resource('user-commission-rules', UserCommissionRuleController::class);
+    Route::get('user-commissions/summary', [UserCommissionController::class, 'summary'])->name('user-commissions.summary');
+    Route::post('user-commissions/bulk-approve', [UserCommissionController::class, 'bulkApprove'])->name('user-commissions.bulk-approve');
     Route::resource('user-commissions', UserCommissionController::class)->only(['index', 'update', 'destroy']);
+    Route::post('user-commissions/{userCommission}/approve', [UserCommissionController::class, 'approve'])->name('user-commissions.approve');
     Route::resource('roles', RoleController::class);
     Route::get('specimens/load-more', [SpecimenController::class, 'loadMore'])->name('specimens.load-more');
     Route::post('specimens/reserve-code', [SpecimenSequenceController::class, 'reserve'])->name('specimens.reserve-code');
+    Route::post('specimens/regenerate-code', [SpecimenSequenceController::class, 'regenerate'])->name('specimens.regenerate-code');
     Route::post('specimens/update-order', [SpecimenController::class, 'updateOrder'])->name('specimens.update-order');
     Route::post('specimens/bulk-action', [SpecimenController::class, 'bulkAction'])->name('specimens.bulk-action');
     Route::post('specimens/{specimen}/change-status', [SpecimenController::class, 'changeStatus'])->name('specimens.change-status');
@@ -147,6 +160,9 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
     Route::post('specimens/{specimen}/unassign-user', [SpecimenController::class, 'unassignUser'])->name('specimens.unassign-user');
     Route::post('specimens/{specimen}/assign-collaborator', [SpecimenController::class, 'assignCollaborator'])->name('specimens.assign-collaborator');
     Route::post('specimens/{specimen}/unassign-collaborator', [SpecimenController::class, 'unassignCollaborator'])->name('specimens.unassign-collaborator');
+    Route::get('specimens/{specimen}/commissions-preview', [SpecimenController::class, 'commissionsPreview'])->name('specimens.commissions-preview');
+    Route::post('specimens/{specimen}/approve-commissions-and-finalize', [SpecimenController::class, 'approveCommissionsAndFinalize'])->name('specimens.approve-commissions-and-finalize');
+    Route::post('specimens/{specimen}/commissions/approve-all', [SpecimenController::class, 'approveAllCommissions'])->name('specimens.commissions.approve-all');
     Route::get('my-assignments', [MyAssignmentController::class, 'index'])->name('my-assignments.index');
     Route::get('my-assignments/load-more', [MyAssignmentController::class, 'loadMore'])->name('my-assignments.load-more');
     Route::post('specimen-groups', [SpecimenGroupController::class, 'store'])->name('specimen-groups.store');
@@ -216,6 +232,8 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
     Route::get('reports/keywords/{specimen:sequence_code}/preview-data', [KeywordSearchReportController::class, 'previewData'])->name('reports.keywords.preview-data');
     Route::get('reports/keywords/{specimen:sequence_code}/preview-pdf', [KeywordSearchReportController::class, 'previewPdf'])->name('reports.keywords.preview-pdf');
     Route::get('reports/keywords', [KeywordSearchReportController::class, 'index'])->name('reports.keywords.index');
+    Route::get('reports/user-activity/export', [UserActivityReportController::class, 'export'])->name('reports.user-activity.export');
+    Route::get('reports/user-activity', [UserActivityReportController::class, 'index'])->name('reports.user-activity.index');
     Route::get('credits/export', [CreditController::class, 'export'])->name('credits.export');
     Route::resource('credits', CreditController::class)->only(['index', 'update']);
     Route::post('credits/{credit}/pay', [CreditController::class, 'pay'])->name('credits.pay');
@@ -315,6 +333,48 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
 
     // Laboratories Management
     Route::resource('laboratories', LaboratoryController::class)->except(['create', 'show', 'edit']);
+
+    // Attendance & Payroll Module
+    Route::post('attendance/clock-in', [AttendanceClockController::class, 'clockIn'])->name('attendance.clock-in');
+    Route::post('attendance/clock-out', [AttendanceClockController::class, 'clockOut'])->name('attendance.clock-out');
+
+    Route::prefix('payroll')->name('payroll.')->group(function () {
+        Route::get('attendance', [PayrollAttendanceController::class, 'index'])->name('attendance.index');
+        Route::get('vacations', [PayrollVacationController::class, 'index'])->name('vacations.index');
+        Route::post('attendance/clock-by-code', [PayrollAttendanceController::class, 'clockByCode'])->name('attendance.clock-by-code');
+        Route::post('attendance/vacations', [PayrollAttendanceController::class, 'storeVacations'])->name('attendance.vacations.store');
+        Route::post('attendance', [PayrollAttendanceController::class, 'store'])->name('attendance.store');
+        Route::put('attendance/{attendanceRecord}', [PayrollAttendanceController::class, 'update'])->name('attendance.update');
+        Route::post('attendance/{attendanceRecord}/resolve-late', [PayrollAttendanceController::class, 'resolveLate'])->name('attendance.resolve-late');
+        Route::delete('attendance/{attendanceRecord}', [PayrollAttendanceController::class, 'destroy'])->name('attendance.destroy');
+
+        Route::get('summary', [PayrollSummaryController::class, 'index'])->name('summary.index');
+        Route::get('summary/export', [PayrollSummaryController::class, 'export'])->name('summary.export');
+        Route::get('summary/pdf', [PayrollSummaryController::class, 'exportPdf'])->name('summary.pdf');
+        Route::get('summary/{user}/details', [PayrollSummaryController::class, 'userDetails'])->name('summary.details');
+        Route::get('summary/{user}/payslip', [PayrollSummaryController::class, 'payslipPdf'])->name('summary.payslip');
+
+        Route::get('loans', [UserDeductionController::class, 'index'])->name('loans.index');
+        Route::get('user-deductions/bulk-preview', [UserDeductionController::class, 'bulkPreview'])->name('user-deductions.bulk-preview');
+        Route::post('user-deductions/bulk-assign', [UserDeductionController::class, 'bulkAssign'])->name('user-deductions.bulk-assign');
+        Route::get('user-deductions/{userDeduction}', [UserDeductionController::class, 'show'])->name('user-deductions.show');
+        Route::post('user-deductions', [UserDeductionController::class, 'store'])->name('user-deductions.store');
+        Route::put('user-deductions/{userDeduction}', [UserDeductionController::class, 'update'])->name('user-deductions.update');
+        Route::delete('user-deductions/{userDeduction}', [UserDeductionController::class, 'destroy'])->name('user-deductions.destroy');
+
+        Route::get('settings', [PayrollSettingsController::class, 'index'])->name('settings.index');
+        Route::put('settings/general', [PayrollSettingsController::class, 'updateGeneral'])->name('settings.general.update');
+        Route::put('settings/schedules', [PayrollSettingsController::class, 'updateSchedules'])->name('settings.schedules.update');
+        Route::post('settings/overtime-rules', [PayrollSettingsController::class, 'storeOvertimeRule'])->name('settings.overtime-rules.store');
+        Route::put('settings/overtime-rules/{overtimeRule}', [PayrollSettingsController::class, 'updateOvertimeRule'])->name('settings.overtime-rules.update');
+        Route::delete('settings/overtime-rules/{overtimeRule}', [PayrollSettingsController::class, 'destroyOvertimeRule'])->name('settings.overtime-rules.destroy');
+        Route::post('settings/holidays', [PayrollSettingsController::class, 'storeHoliday'])->name('settings.holidays.store');
+        Route::put('settings/holidays/{payrollHoliday}', [PayrollSettingsController::class, 'updateHoliday'])->name('settings.holidays.update');
+        Route::delete('settings/holidays/{payrollHoliday}', [PayrollSettingsController::class, 'destroyHoliday'])->name('settings.holidays.destroy');
+        Route::post('settings/deduction-presets', [PayrollSettingsController::class, 'storePreset'])->name('settings.deduction-presets.store');
+        Route::put('settings/deduction-presets/{payrollDeductionPreset}', [PayrollSettingsController::class, 'updatePreset'])->name('settings.deduction-presets.update');
+        Route::delete('settings/deduction-presets/{payrollDeductionPreset}', [PayrollSettingsController::class, 'destroyPreset'])->name('settings.deduction-presets.destroy');
+    });
 });
 
 // Route::get('/phpinfo', function () {

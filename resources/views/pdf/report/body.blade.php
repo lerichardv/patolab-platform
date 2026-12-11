@@ -690,8 +690,6 @@
                                             <div class="signature-item" style="width: 58.21mm; text-align: center; display: flex; flex-direction: column; align-items: center;">
                                                 @if(!empty($pathologist->signature_base64))
                                                     <img src="{{ $pathologist->signature_base64 }}" style="max-height: 16mm; max-width: 100%; width: auto; margin-bottom: 2mm; display: block;" />
-                                                @elseif(!empty($pathologist->signature_url))
-                                                    <img src="{{ $pathologist->signature_url }}" style="max-height: 16mm; max-width: 100%; width: auto; margin-bottom: 2mm; display: block;" />
                                                 @else
                                                     <div style="height: 18mm;"></div>
                                                 @endif

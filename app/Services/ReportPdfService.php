@@ -40,6 +40,36 @@ class ReportPdfService
      */
     public function generatePdfContent(Specimen $specimen, &$pages = null, $isPreview = false)
     {
+        $htmlContent = $this->buildHtmlContent($specimen, $pages, (bool) $isPreview);
+
+        $browsershot = Browsershot::html($htmlContent);
+
+        if (app()->environment('production')) {
+            $browsershot->setIncludePath(env('BROWSERSHOT_INCLUDE_PATH', '$PATH:/usr/local/bin:/usr/bin'))
+                ->setNodeBinary(env('BROWSERSHOT_NODE_BINARY', '/usr/local/bin/node'))
+                ->setNpmBinary(env('BROWSERSHOT_NPM_BINARY', '/usr/local/bin/npm'))
+                ->setChromePath(env('BROWSERSHOT_CHROME_PATH', '/usr/bin/google-chrome-stable'));
+        }
+
+        return $browsershot->addChromiumArguments([
+            'disable-crash-reporter',
+            'disable-dev-shm-usage',
+            'no-sandbox',
+        ])
+            ->noSandbox()
+            ->paperWidth('215.9mm')
+            ->paperHeight('279.4mm')
+            ->margins(0, 0, 0, 0)
+            ->timeout(120)
+            ->waitUntilNetworkIdle()
+            ->pdf();
+    }
+
+    /**
+     * Render the paginated HTML document for the specimen report with local assets inlined.
+     */
+    public function buildHtmlContent(Specimen $specimen, &$pages = null, bool $isPreview = false): string
+    {
         $specimen->load(['customerRelation', 'type', 'examination', 'category', 'referrerRelation', 'report', 'users.role', 'cuttings.code', 'cuttings.responsible']);
         if (! $specimen->report) {
             abort(404, 'No hay reporte asociado a esta muestra.');
@@ -83,41 +113,19 @@ class ReportPdfService
 
         $pages = ReportPaginator::paginate($specimen, $report, $customer, $referrer, $isMicroscopyVisible);
 
-        $htmlContent = view('pdf.report.body', compact('specimen', 'report', 'customer', 'examination', 'referrer', 'pages', 'isPreview'))->render();
-
-        $browsershot = Browsershot::html($htmlContent);
-
-        if (app()->environment('production')) {
-            $browsershot->setIncludePath(env('BROWSERSHOT_INCLUDE_PATH', '$PATH:/usr/local/bin:/usr/bin'))
-                ->setNodeBinary(env('BROWSERSHOT_NODE_BINARY', '/usr/local/bin/node'))
-                ->setNpmBinary(env('BROWSERSHOT_NPM_BINARY', '/usr/local/bin/npm'))
-                ->setChromePath(env('BROWSERSHOT_CHROME_PATH', '/usr/bin/google-chrome-stable'));
-        }
-
-        return $browsershot->addChromiumArguments([
-            'disable-crash-reporter',
-            'disable-dev-shm-usage',
-            'no-sandbox',
-        ])
-            ->noSandbox()
-            ->paperWidth('215.9mm')
-            ->paperHeight('279.4mm')
-            ->margins(0, 0, 0, 0)
-            ->timeout(120)
-            ->waitUntilNetworkIdle()
-            ->pdf();
+        return view('pdf.report.body', compact('specimen', 'report', 'customer', 'examination', 'referrer', 'pages', 'isPreview'))->render();
     }
 
     /**
      * Convert image src attributes in the given HTML to Base64 inline data URIs.
      */
-    private function convertImagesToBase64($html)
+    private function convertImagesToBase64(string $html): string
     {
         if (empty($html)) {
             return $html;
         }
 
-        return preg_replace_callback('/<img\s+([^>]*\s*)src=["\']([^"\']+)["\']([^>]*)/i', function ($matches) {
+        return (string) preg_replace_callback('/<img\s+([^>]*\s*)src=["\']([^"\']+)["\']([^>]*)>/i', function ($matches) {
             $beforeSrc = $matches[1];
             $url = $matches[2];
             $afterSrc = $matches[3];
@@ -134,7 +142,13 @@ class ReportPdfService
             if ($base64) {
                 Log::info('ReportPdfService: Successfully converted URL to base64.');
 
-                return '<img '.$beforeSrc.'src="'.$base64.'"'.$afterSrc;
+                return '<img '.$beforeSrc.'src="'.$base64.'"'.$afterSrc.'>';
+            }
+
+            if ($this->isLocalAppUrl($url)) {
+                Log::warning("ReportPdfService: Removing unresolved local image to prevent Browsershot deadlock: {$url}");
+
+                return '';
             }
 
             Log::warning("ReportPdfService: Could not convert image to base64. Keeping original URL: {$url}");
@@ -144,9 +158,39 @@ class ReportPdfService
     }
 
     /**
+     * Determine whether the given URL points to the local application server or a relative path.
+     */
+    private function isLocalAppUrl(string $url): bool
+    {
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        if (! $scheme || ! $host) {
+            return true;
+        }
+
+        $normalizedHost = strtolower($host);
+        $localHosts = ['localhost', '127.0.0.1', '::1', '0.0.0.0'];
+
+        $appHost = parse_url((string) config('app.url'), PHP_URL_HOST);
+        if (is_string($appHost) && $appHost !== '') {
+            $localHosts[] = strtolower($appHost);
+        }
+
+        if (app()->bound('request')) {
+            $requestHost = request()->getHost();
+            if (is_string($requestHost) && $requestHost !== '') {
+                $localHosts[] = strtolower($requestHost);
+            }
+        }
+
+        return in_array($normalizedHost, array_unique($localHosts), true);
+    }
+
+    /**
      * Retrieve base64 encoded data URI of an image by local path mapping or URL request.
      */
-    private function getImageBase64($url)
+    private function getImageBase64(string $url): ?string
     {
         Log::info("ReportPdfService: Resolving base64 for image URL: {$url}");
         $path = parse_url($url, PHP_URL_PATH);
@@ -154,7 +198,16 @@ class ReportPdfService
 
         if ($path) {
             if (preg_match('/^\/storage\/(.+)$/', $path, $storageMatches)) {
-                $relativePath = $storageMatches[1];
+                $relativePath = rawurldecode($storageMatches[1]);
+
+                if (Storage::disk('public')->exists($relativePath)) {
+                    $data = Storage::disk('public')->get($relativePath);
+                    $mime = Storage::disk('public')->mimeType($relativePath) ?: 'image/jpeg';
+                    Log::info('ReportPdfService: Public disk file exists. Size: '.strlen($data)." bytes. Mime: {$mime}");
+
+                    return 'data:'.$mime.';base64,'.base64_encode($data);
+                }
+
                 $localPath = storage_path('app/public/'.$relativePath);
                 Log::info("ReportPdfService: Matched /storage/ path. Checking local file: {$localPath}");
 
@@ -182,12 +235,22 @@ class ReportPdfService
             }
         }
 
+        if ($this->isLocalAppUrl($url)) {
+            Log::warning("ReportPdfService: Skipping HTTP fallback for missing local asset: {$url}");
+
+            return null;
+        }
+
         Log::info("ReportPdfService: Falling back to HTTP request for remote file: {$url}");
         try {
-            $data = @file_get_contents($url);
+            $context = stream_context_create([
+                'http' => ['timeout' => 5],
+                'https' => ['timeout' => 5],
+            ]);
+            $data = @file_get_contents($url, false, $context);
             if ($data !== false) {
                 $mime = 'image/jpeg';
-                $ext = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION);
+                $ext = pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION);
                 if (in_array(strtolower($ext), ['png', 'gif', 'webp', 'svg'])) {
                     $mime = 'image/'.strtolower($ext);
                     if (strtolower($ext) === 'svg') {

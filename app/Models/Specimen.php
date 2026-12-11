@@ -103,6 +103,11 @@ class Specimen extends Model
         'processing_at',
         'microscopic_review_at',
         'finalized_at',
+        'commissions_configured_at',
+        'commissions_configured_by',
+        'commissions_approved_at',
+        'commissions_approved_by',
+        'is_positive_cytology',
         'delivered_at',
         'medical_order_file',
         'priority_id',
@@ -134,6 +139,9 @@ class Specimen extends Model
         'is_manual_delivery_date_intern_enabled' => 'boolean',
         'delivery_date_intern_quantity' => 'integer',
         'is_manual_delivery_date_enabled' => 'boolean',
+        'is_positive_cytology' => 'boolean',
+        'commissions_configured_at' => 'datetime',
+        'commissions_approved_at' => 'datetime',
         'delivery_date_quantity' => 'integer',
         'received_at' => 'datetime',
         'auto_received_at' => 'boolean',
@@ -406,6 +414,11 @@ class Specimen extends Model
     public function commissions(): HasMany
     {
         return $this->hasMany(UserCommission::class, 'specimen_id');
+    }
+
+    public function commissionsApprovedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'commissions_approved_by');
     }
 
     /**

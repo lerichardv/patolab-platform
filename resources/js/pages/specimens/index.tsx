@@ -27,6 +27,7 @@ import {
     loadMore as loadMoreSpecimens,
 } from '@/actions/App/Http/Controllers/SpecimenController';
 import CancelSpecimenDialog from '@/components/cancel-specimen-dialog';
+import { CommissionApprovalDialog } from '@/components/commissions/commission-approval-dialog';
 import {
     DateRangePicker,
     setCookie,
@@ -77,6 +78,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { usePersistedSpecimenSelection } from '@/hooks/use-persisted-specimen-selection';
 import { cn, matchesSearch } from '@/lib/utils';
 import {
     getSpecimenDueDate,
@@ -335,8 +337,18 @@ export default function SpecimensIndex({
     );
     const [showInvoiceModal, setShowInvoiceModal] = useState(false);
 
-    const [isSelectionMode, setIsSelectionMode] = useState(false);
-    const [selectedIds, setSelectedIds] = useState<number[]>([]);
+    const {
+        isSelectionMode,
+        selectedIds,
+        selectedSpecimens,
+        offScreenSelectedCount,
+        setSelectionMode: setIsSelectionMode,
+        toggleSelectionMode,
+        toggleSpecimen,
+        removeSelectedSpecimen,
+        toggleSelectVisible,
+        clearSelection,
+    } = usePersistedSpecimenSelection(auth.user?.id, priorities);
     const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false);
     const [isBulkAssignSheetOpen, setIsBulkAssignSheetOpen] = useState(false);
     const [isBulkCollaboratorSheetOpen, setIsBulkCollaboratorSheetOpen] =
@@ -736,9 +748,14 @@ export default function SpecimensIndex({
         }
     }, [availableGroups, selectedGroupId]);
 
-    const visibleSpecimenIds = useMemo(
-        () => priorities.flatMap((p) => (p.specimens || []).map((s) => s.id)),
+    const visibleSpecimens = useMemo(
+        () => priorities.flatMap((p) => p.specimens || []),
         [priorities],
+    );
+
+    const visibleSpecimenIds = useMemo(
+        () => visibleSpecimens.map((s) => s.id),
+        [visibleSpecimens],
     );
 
     const isAllVisibleSelected =
@@ -746,15 +763,7 @@ export default function SpecimensIndex({
         visibleSpecimenIds.every((id) => selectedIds.includes(id));
 
     const handleSelectAllVisible = () => {
-        if (isAllVisibleSelected) {
-            setSelectedIds((prev) =>
-                prev.filter((id) => !visibleSpecimenIds.includes(id)),
-            );
-        } else {
-            setSelectedIds((prev) =>
-                Array.from(new Set([...prev, ...visibleSpecimenIds])),
-            );
-        }
+        toggleSelectVisible(visibleSpecimens);
     };
 
     useEffect(() => {
@@ -881,9 +890,7 @@ export default function SpecimensIndex({
     };
 
     const toggleSelectSpecimen = (id: number) => {
-        setSelectedIds((prev) =>
-            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-        );
+        toggleSpecimen(id);
     };
 
     const exactMatchSpecimen = useMemo(() => {
@@ -907,21 +914,6 @@ export default function SpecimensIndex({
         return null;
     }, [priorities, searchQuery, filters.search]);
 
-    const selectedSpecimens = useMemo(() => {
-        const list: Specimen[] = [];
-        const seenIds = new Set<number>();
-
-        for (const p of priorities) {
-            for (const s of p.specimens || []) {
-                if (selectedIds.includes(s.id) && !seenIds.has(s.id)) {
-                    seenIds.add(s.id);
-                    list.push(s);
-                }
-            }
-        }
-
-        return list;
-    }, [priorities, selectedIds]);
     const hasOnlyTerminalSelected =
         selectedSpecimens.length > 0 &&
         selectedSpecimens.every((s) =>
@@ -931,7 +923,16 @@ export default function SpecimensIndex({
         canManageFinalizedStatus ||
         (canManageStatus && !hasOnlyTerminalSelected);
 
+    const [commissionApprovalSpecimenId, setCommissionApprovalSpecimenId] =
+        useState<number | null>(null);
+
     const handleBulkChangeStatus = (status: string) => {
+        if (status === 'finalized' && selectedIds.length === 1) {
+            setCommissionApprovalSpecimenId(selectedIds[0]);
+
+            return;
+        }
+
         router.post(
             '/specimens/bulk-action',
             {
@@ -944,12 +945,16 @@ export default function SpecimensIndex({
                 preserveState: true,
                 onSuccess: () => {
                     toast.success('Estados de muestras actualizados');
-                    setSelectedIds([]);
-                    setIsSelectionMode(false);
+                    clearSelection(true);
                     handleReload();
                 },
-                onError: () => {
-                    toast.error('Error al actualizar los estados');
+                onError: (errors: any) => {
+                    toast.error(
+                        errors?.commissions ||
+                            errors?.status ||
+                            errors?.error ||
+                            'Error al actualizar los estados (verifique comisiones aprobadas si intenta finalizar).',
+                    );
                 },
             },
         );
@@ -968,8 +973,7 @@ export default function SpecimensIndex({
                 preserveState: true,
                 onSuccess: () => {
                     toast.success('Prioridades de muestras actualizadas');
-                    setSelectedIds([]);
-                    setIsSelectionMode(false);
+                    clearSelection(true);
                     handleReload();
                 },
                 onError: () => {
@@ -1001,8 +1005,7 @@ export default function SpecimensIndex({
                 preserveState: true,
                 onSuccess: () => {
                     toast.success('Muestras desactivadas con éxito');
-                    setSelectedIds([]);
-                    setIsSelectionMode(false);
+                    clearSelection(true);
                     setIsBulkDeleteDialogOpen(false);
                     handleReload();
                 },
@@ -1214,6 +1217,7 @@ export default function SpecimensIndex({
                 preserveScroll: true,
                 onSuccess: () => {
                     toast.success('Muestra eliminada correctamente');
+                    removeSelectedSpecimen(specimenToDelete.id);
                     setIsDeleteDialogOpen(false);
                     handleReload();
                 },
@@ -1864,35 +1868,19 @@ export default function SpecimensIndex({
                     {/* Seleccionar control */}
                     <div
                         className="flex h-10 w-full shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border bg-card px-3 transition-colors select-none hover:bg-accent/50 sm:w-auto sm:justify-start"
-                        onClick={() => {
-                            setIsSelectionMode((prev) => {
-                                const next = !prev;
-
-                                if (!next) {
-                                    setSelectedIds([]);
-                                }
-
-                                return next;
-                            });
-                        }}
+                        onClick={toggleSelectionMode}
                     >
                         <span className="text-sm font-medium">Seleccionar</span>
                         <Switch
                             checked={isSelectionMode}
-                            onCheckedChange={(checked) => {
-                                setIsSelectionMode(checked);
-
-                                if (!checked) {
-                                    setSelectedIds([]);
-                                }
-                            }}
+                            onCheckedChange={setIsSelectionMode}
                             onClick={(e) => e.stopPropagation()}
                         />
                     </div>
                 </div>
                 {isSelectionMode && (
                     <div className="flex w-full flex-col justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50 p-2 px-3 select-none sm:flex-row sm:items-center sm:p-0 sm:py-1 sm:pr-1 sm:pl-3 dark:border-border/60 dark:bg-muted/10">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:flex-nowrap sm:text-sm">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:text-sm">
                             <span>
                                 <span className="font-semibold text-primary">
                                     {selectedIds.length}
@@ -1908,6 +1896,123 @@ export default function SpecimensIndex({
                                         : 'muestras seleccionadas'}
                                 </span>
                             </span>
+                            {offScreenSelectedCount > 0 && (
+                                <Badge
+                                    variant="secondary"
+                                    className="rounded-full px-2 py-0 text-[10px] font-medium"
+                                >
+                                    {offScreenSelectedCount} fuera de esta vista
+                                </Badge>
+                            )}
+                            {selectedSpecimens.length > 0 && (
+                                <>
+                                    <span className="text-muted-foreground/30">
+                                        |
+                                    </span>
+                                    <Popover>
+                                        <PopoverTrigger asChild>
+                                            <Button
+                                                type="button"
+                                                variant="link"
+                                                className="h-auto p-0 text-xs font-semibold text-primary transition-colors hover:text-primary/80 sm:text-sm"
+                                            >
+                                                Ver seleccionadas
+                                            </Button>
+                                        </PopoverTrigger>
+                                        <PopoverContent
+                                            align="start"
+                                            className="w-80 p-3 sm:w-96"
+                                        >
+                                            <div className="space-y-2.5">
+                                                <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                                                    <span className="text-xs font-semibold text-foreground">
+                                                        Muestras seleccionadas (
+                                                        {
+                                                            selectedSpecimens.length
+                                                        }
+                                                        )
+                                                    </span>
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        onClick={() =>
+                                                            clearSelection(
+                                                                false,
+                                                            )
+                                                        }
+                                                        className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                                    >
+                                                        Limpiar todas
+                                                    </Button>
+                                                </div>
+                                                <div className="max-h-[260px] space-y-1.5 overflow-y-auto pr-1">
+                                                    {selectedSpecimens.map(
+                                                        (spec) => {
+                                                            const isVisibleNow =
+                                                                visibleSpecimenIds.includes(
+                                                                    spec.id,
+                                                                );
+
+                                                            return (
+                                                                <div
+                                                                    key={
+                                                                        spec.id
+                                                                    }
+                                                                    className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card px-2.5 py-1.5 text-xs"
+                                                                >
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="flex items-center gap-1.5">
+                                                                            <span className="rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 font-mono text-[11px] font-bold text-primary">
+                                                                                {spec.sequence_code ||
+                                                                                    `#${spec.id}`}
+                                                                            </span>
+                                                                            {!isVisibleNow && (
+                                                                                <Badge
+                                                                                    variant="outline"
+                                                                                    className="rounded-full px-1.5 py-0 text-[9px] text-muted-foreground"
+                                                                                >
+                                                                                    Otra
+                                                                                    búsqueda
+                                                                                </Badge>
+                                                                            )}
+                                                                        </div>
+                                                                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                                                                            {spec
+                                                                                .customer_relation
+                                                                                ?.name ||
+                                                                                'Paciente N/A'}
+                                                                            {spec
+                                                                                .type
+                                                                                ?.name
+                                                                                ? ` · ${spec.type.name}`
+                                                                                : ''}
+                                                                        </p>
+                                                                    </div>
+                                                                    <Button
+                                                                        type="button"
+                                                                        variant="ghost"
+                                                                        size="icon"
+                                                                        onClick={() =>
+                                                                            removeSelectedSpecimen(
+                                                                                spec.id,
+                                                                            )
+                                                                        }
+                                                                        className="h-6 w-6 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                                                        title="Quitar de la selección"
+                                                                    >
+                                                                        <X className="h-3.5 w-3.5" />
+                                                                    </Button>
+                                                                </div>
+                                                            );
+                                                        },
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </PopoverContent>
+                                    </Popover>
+                                </>
+                            )}
                             {visibleSpecimenIds.length > 0 && (
                                 <>
                                     <span className="text-muted-foreground/30">
@@ -1921,14 +2026,29 @@ export default function SpecimensIndex({
                                     >
                                         <span className="sm:hidden">
                                             {isAllVisibleSelected
-                                                ? 'Deseleccionar'
-                                                : 'Seleccionar todas'}
+                                                ? 'Quitar visibles'
+                                                : 'Sel. visibles'}
                                         </span>
                                         <span className="hidden sm:inline">
                                             {isAllVisibleSelected
-                                                ? 'Deseleccionar todas'
-                                                : 'Seleccionar todas'}
+                                                ? 'Deseleccionar visibles'
+                                                : 'Seleccionar visibles'}
                                         </span>
+                                    </Button>
+                                </>
+                            )}
+                            {selectedIds.length > 0 && (
+                                <>
+                                    <span className="text-muted-foreground/30">
+                                        |
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        variant="link"
+                                        onClick={() => clearSelection(false)}
+                                        className="h-auto p-0 text-xs font-medium text-muted-foreground transition-colors hover:text-destructive sm:text-sm"
+                                    >
+                                        Limpiar selección
                                     </Button>
                                 </>
                             )}
@@ -2285,8 +2405,7 @@ export default function SpecimensIndex({
                 onOpenChange={setIsBulkAssignSheetOpen}
                 pathologists={pathologists}
                 onSuccess={() => {
-                    setSelectedIds([]);
-                    setIsSelectionMode(false);
+                    clearSelection(true);
                 }}
             />
 
@@ -2297,8 +2416,7 @@ export default function SpecimensIndex({
                 usersList={usersList}
                 pathologists={pathologists}
                 onSuccess={() => {
-                    setSelectedIds([]);
-                    setIsSelectionMode(false);
+                    clearSelection(true);
                 }}
             />
 
@@ -2380,6 +2498,22 @@ export default function SpecimensIndex({
                 }}
                 invoiceUrl={invoiceUrl}
                 paymentInvoiceUrl={paymentInvoiceUrl}
+            />
+
+            <CommissionApprovalDialog
+                open={commissionApprovalSpecimenId !== null}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setCommissionApprovalSpecimenId(null);
+                    }
+                }}
+                specimenIdOrCode={commissionApprovalSpecimenId}
+                finalize={true}
+                onApproved={() => {
+                    setCommissionApprovalSpecimenId(null);
+                    clearSelection(true);
+                    handleReload();
+                }}
             />
         </>
     );

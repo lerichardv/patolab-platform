@@ -34,6 +34,7 @@ class DatabaseSeeder extends Seeder
             BanksSeeder::class,
             UsersSeeder::class,
             LaboratorySeeder::class,
+            PayrollSeeder::class,
             // SpecimenSeeder::class,
         ]);
 

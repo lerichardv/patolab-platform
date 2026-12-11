@@ -49,5 +49,21 @@ class SettingsSeeder extends Seeder
                 'description' => 'Ubicación o sucursal por defecto en la que opera la plataforma',
             ]
         );
+
+        Setting::firstOrCreate(
+            ['setting_key' => 'payroll_monthly_hours_divisor'],
+            [
+                'setting_value' => '240',
+                'description' => 'Cantidad de horas mensuales entre las que se divide el salario mensual para calcular el valor hora',
+            ]
+        );
+
+        Setting::firstOrCreate(
+            ['setting_key' => 'payroll_default_lunch_minutes'],
+            [
+                'setting_value' => '60',
+                'description' => 'Minutos de almuerzo por defecto para la jornada laboral normal',
+            ]
+        );
     }
 }

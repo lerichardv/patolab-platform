@@ -101,7 +101,11 @@ export function Pagination({
                                     placeholder={`${currentPerPage} / pág.`}
                                 />
                             </SelectTrigger>
-                            <SelectContent align="start">
+                            <SelectContent
+                                align="start"
+                                avoidCollisions
+                                collisionPadding={8}
+                            >
                                 {perPageOptions.map((opt) => (
                                     <SelectItem
                                         key={opt}

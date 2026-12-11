@@ -31,6 +31,7 @@ class RolesSeeder extends Seeder
             'specimens.edit',
             'specimens.delete',
             'my_assignments.view',
+            'report_editor.enable_editing',
 
             // Patients (view, create, edit)
             'patients.view',
@@ -79,6 +80,9 @@ class RolesSeeder extends Seeder
             // Specimens balance board
             'specimens_balance.view',
             'specimens_balance.manage',
+
+            // Attendance
+            'attendance.clock',
         ];
 
         $permissionIds = Permission::whereIn('slug', $pathologistPermissions)->pluck('id');
@@ -96,6 +100,7 @@ class RolesSeeder extends Seeder
             'work_orders.create',
             'work_orders.edit',
             'work_orders.delete',
+            'attendance.clock',
         ];
 
         $techPermissionIds = Permission::whereIn('slug', $techPermissions)->pluck('id');
@@ -121,6 +126,7 @@ class RolesSeeder extends Seeder
             'patients.edit',
             'specimens_balance.view',
             'specimens_balance.manage',
+            'attendance.clock',
         ];
 
         $assistantPermissionIds = Permission::whereIn('slug', $assistantPermissions)->pluck('id');
@@ -150,6 +156,9 @@ class RolesSeeder extends Seeder
 
             // View specimens to associate them with work orders
             'specimens.view',
+
+            // Attendance
+            'attendance.clock',
         ];
 
         $histotechnologistPermissionIds = Permission::whereIn('slug', $histotechnologistPermissions)->pluck('id');

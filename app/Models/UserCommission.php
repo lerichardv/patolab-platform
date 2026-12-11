@@ -15,6 +15,12 @@ class UserCommission extends Model
     use Auditable;
     use HasFactory;
 
+    public const STATUS_PENDING_APPROVAL = 'pending_approval';
+
+    public const STATUS_APPROVED = 'approved';
+
+    public const STATUS_CANCELLED = 'cancelled';
+
     protected $table = 'user_commissions';
 
     protected $fillable = [
@@ -22,21 +28,34 @@ class UserCommission extends Model
         'specimen_id',
         'user_commission_rule_id',
         'phase',
+        'participant_role',
+        'calculation_type',
+        'fixed_amount',
+        'percentage_value',
+        'split_divisor',
+        'is_positive_cytology',
         'specimen_base_amount',
+        'paid_base_amount',
         'calculated_comission_amount',
         'user_commission_rule_applied',
         'status',
-        'paid_at',
         'created_by',
         'updated_by',
-        'paid_by',
+        'approved_by',
+        'approved_at',
+        'notes',
     ];
 
     protected $casts = [
         'user_commission_rule_applied' => 'array',
+        'fixed_amount' => 'decimal:2',
+        'percentage_value' => 'decimal:2',
+        'split_divisor' => 'integer',
+        'is_positive_cytology' => 'boolean',
         'specimen_base_amount' => 'decimal:2',
+        'paid_base_amount' => 'decimal:2',
         'calculated_comission_amount' => 'decimal:2',
-        'paid_at' => 'datetime',
+        'approved_at' => 'datetime',
     ];
 
     public function user(): BelongsTo
@@ -67,5 +86,15 @@ class UserCommission extends Model
     public function paidBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'paid_by');
+    }
+
+    public function approvedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function isApproved(): bool
+    {
+        return $this->status === self::STATUS_APPROVED;
     }
 }

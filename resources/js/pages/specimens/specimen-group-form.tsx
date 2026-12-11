@@ -28,13 +28,21 @@ import {
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
+import {
+    regenerate as regenerateSequenceCode,
+    reserve as reserveSequenceCode,
+} from '@/actions/App/Http/Controllers/SpecimenSequenceController';
 import AsyncCustomerCombobox from '@/components/async-customer-combobox';
 import type { CustomerOption } from '@/components/async-customer-combobox';
 import { DeliveryDatePreview } from '@/components/delivery-date-preview';
 import FormCombobox from '@/components/form-combobox';
 import HeadingSheet from '@/components/heading-sheet';
-import { QuickStickerButton } from '@/components/stickers';
 import SpecimenGroupInvoiceSummaryAlertDialog from '@/components/specimen-group-invoice-summary-alert-dialog';
+import {
+    RegenerateSequenceCodeButton,
+    RegenerateSequenceCodeDialog,
+} from '@/components/specimens/regenerate-sequence-code-dialog';
+import { QuickStickerButton } from '@/components/stickers';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -351,6 +359,17 @@ export default function SpecimenGroupForm({
     // Global billing fields (Step 2)
     const [paymentType, setPaymentType] = useState('');
     const [isReservingCode, setIsReservingCode] = useState(false);
+    const isReservingCodeRef = useRef(false);
+    const [regenerateTarget, setRegenerateTarget] = useState<{
+        clientId: string;
+        specimenTypeId: number;
+        currentCode: string;
+        source: 'list' | 'nested';
+    } | null>(null);
+    const [isRegeneratingCode, setIsRegeneratingCode] = useState(false);
+    const [conflictedCodesByClientId, setConflictedCodesByClientId] = useState<
+        Record<string, string>
+    >({});
     const [paymentMethodDate, setPaymentMethodDate] = useState(
         new Date().toISOString().split('T')[0],
     );
@@ -1199,14 +1218,28 @@ export default function SpecimenGroupForm({
         let reservedCode = nestedReservedCode;
 
         if (!reservedCode) {
+            if (isReservingCodeRef.current) {
+                return;
+            }
+
+            isReservingCodeRef.current = true;
             setIsReservingCode(true);
 
             try {
-                const response = await axios.post('/specimens/reserve-code', {
-                    specimen_type_id: parseInt(nestedSpecimenType),
+                const excludeCodes = specimens
+                    .filter(
+                        (s) =>
+                            s.client_id !== nestedSpecimenToEditId &&
+                            Boolean(s.sequence_code),
+                    )
+                    .map((s) => String(s.sequence_code));
+
+                const response = await axios.post(reserveSequenceCode().url, {
+                    specimen_type_id: parseInt(nestedSpecimenType, 10),
                     location_id: activeLocationId
-                        ? parseInt(activeLocationId.toString())
+                        ? parseInt(activeLocationId.toString(), 10)
                         : null,
+                    exclude_codes: excludeCodes,
                 });
                 reservedCode = response.data.code;
                 setNestedReservedCode(reservedCode);
@@ -1219,10 +1252,10 @@ export default function SpecimenGroupForm({
                     error.response?.data?.message ||
                     'Error al reservar el código de secuencia.';
                 toast.error(errMsg);
-                setIsReservingCode(false);
 
                 return;
             } finally {
+                isReservingCodeRef.current = false;
                 setIsReservingCode(false);
             }
         }
@@ -1351,6 +1384,66 @@ export default function SpecimenGroupForm({
 
         setIsNestedFormOpen(false);
         setIsFormDirty(true);
+    };
+
+    const handleConfirmRegenerateCode = async () => {
+        if (!regenerateTarget || isRegeneratingCode) {
+            return;
+        }
+
+        setIsRegeneratingCode(true);
+
+        try {
+            const excludeCodes = specimens
+                .filter((s) => Boolean(s.sequence_code))
+                .map((s) => String(s.sequence_code));
+
+            const response = await axios.post(regenerateSequenceCode().url, {
+                specimen_type_id: regenerateTarget.specimenTypeId,
+                location_id: activeLocationId
+                    ? parseInt(activeLocationId.toString(), 10)
+                    : null,
+                previous_code: regenerateTarget.currentCode,
+                exclude_codes: excludeCodes,
+            });
+
+            const nextCode: string = response.data.code;
+
+            setSpecimens((prev) =>
+                prev.map((s) =>
+                    s.client_id === regenerateTarget.clientId
+                        ? { ...s, sequence_code: nextCode }
+                        : s,
+                ),
+            );
+
+            if (nestedSpecimenToEditId === regenerateTarget.clientId) {
+                setNestedReservedCode(nextCode);
+            }
+
+            setConflictedCodesByClientId((prev) => {
+                if (!prev[regenerateTarget.clientId]) {
+                    return prev;
+                }
+
+                const next = { ...prev };
+                delete next[regenerateTarget.clientId];
+
+                return next;
+            });
+
+            setRegenerateTarget(null);
+            setIsFormDirty(true);
+            toast.success(`Nuevo código de muestra asignado: ${nextCode}`);
+        } catch (error: any) {
+            console.error('Error regenerating group specimen code:', error);
+            const errMsg =
+                error.response?.data?.message ||
+                'Error al regenerar el código de secuencia.';
+            toast.error(errMsg);
+        } finally {
+            setIsRegeneratingCode(false);
+        }
     };
 
     const handleSpecimenPriceChange = (clientId: string, price: string) => {
@@ -2034,6 +2127,54 @@ export default function SpecimenGroupForm({
             onError: (err) => {
                 setProcessing(false);
                 console.error(err);
+
+                const newConflicts: Record<string, string> = {};
+                let firstCodeConflictMsg: string | null = null;
+
+                Object.entries(err || {}).forEach(([key, val]) => {
+                    const msg = typeof val === 'string' ? val : '';
+                    const idxMatch = key.match(
+                        /^specimens\.(\d+)\.reserved_code$/,
+                    );
+
+                    if (idxMatch) {
+                        const idx = parseInt(idxMatch[1], 10);
+                        const targetSpec = specimens[idx];
+
+                        if (targetSpec?.client_id) {
+                            newConflicts[targetSpec.client_id] = msg;
+                        }
+
+                        if (!firstCodeConflictMsg && msg) {
+                            firstCodeConflictMsg = msg;
+                        }
+                    } else if (key === 'reserved_code' && msg) {
+                        if (!firstCodeConflictMsg) {
+                            firstCodeConflictMsg = msg;
+                        }
+
+                        specimens.forEach((s) => {
+                            if (
+                                !s.id &&
+                                s.sequence_code &&
+                                msg.includes(s.sequence_code)
+                            ) {
+                                newConflicts[s.client_id] = msg;
+                            }
+                        });
+                    }
+                });
+
+                if (Object.keys(newConflicts).length > 0) {
+                    setConflictedCodesByClientId(newConflicts);
+                }
+
+                if (firstCodeConflictMsg) {
+                    toast.error(firstCodeConflictMsg, { duration: 8000 });
+
+                    return;
+                }
+
                 const firstErr = Object.values(err)[0];
                 toast.error(
                     typeof firstErr === 'string'
@@ -2342,7 +2483,17 @@ export default function SpecimenGroupForm({
                                                                 spec.client_id
                                                             ] && (
                                                                 <div className="inline-flex items-center gap-1">
-                                                                    <span className="inline-flex items-center rounded-md border border-sky-100 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-800 dark:border-sky-900/50 dark:bg-sky-950/20 dark:text-sky-400">
+                                                                    <span
+                                                                        className={cn(
+                                                                            'inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold',
+                                                                            conflictedCodesByClientId[
+                                                                                spec
+                                                                                    .client_id
+                                                                            ]
+                                                                                ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                                                                : 'border-sky-100 bg-sky-50 text-sky-800 dark:border-sky-900/50 dark:bg-sky-950/20 dark:text-sky-400',
+                                                                        )}
+                                                                    >
                                                                         {!spec.isExisting &&
                                                                             !spec.sequence_code &&
                                                                             '*'}
@@ -2353,6 +2504,39 @@ export default function SpecimenGroupForm({
                                                                             ]
                                                                         }
                                                                     </span>
+                                                                    {!spec.id &&
+                                                                        spec.sequence_code && (
+                                                                            <RegenerateSequenceCodeButton
+                                                                                size="icon"
+                                                                                hasConflict={Boolean(
+                                                                                    conflictedCodesByClientId[
+                                                                                        spec
+                                                                                            .client_id
+                                                                                    ],
+                                                                                )}
+                                                                                disabled={
+                                                                                    isRegeneratingCode ||
+                                                                                    processing
+                                                                                }
+                                                                                onClick={() =>
+                                                                                    setRegenerateTarget(
+                                                                                        {
+                                                                                            clientId:
+                                                                                                spec.client_id,
+                                                                                            specimenTypeId:
+                                                                                                Number(
+                                                                                                    spec.specimen_type,
+                                                                                                ),
+                                                                                            currentCode:
+                                                                                                String(
+                                                                                                    spec.sequence_code,
+                                                                                                ),
+                                                                                            source: 'list',
+                                                                                        },
+                                                                                    )
+                                                                                }
+                                                                            />
+                                                                        )}
                                                                     <QuickStickerButton
                                                                         type="frasco"
                                                                         specimenId={
@@ -2551,6 +2735,23 @@ export default function SpecimenGroupForm({
                         </p>
                     </div>
 
+                    {Object.keys(conflictedCodesByClientId).length > 0 && (
+                        <Alert variant="destructive">
+                            <AlertCircle className="h-4 w-4" />
+                            <AlertTitle>
+                                Conflicto en código de muestra reservado
+                            </AlertTitle>
+                            <AlertDescription className="text-xs">
+                                Uno o más códigos reservados ya fueron asignados
+                                a otra muestra. Presione el botón{' '}
+                                <strong>Regenerar</strong> junto al código
+                                resaltado en rojo abajo (o en el Paso 1) para
+                                solicitar un código nuevo desde la base de datos
+                                e intente guardar nuevamente.
+                            </AlertDescription>
+                        </Alert>
+                    )}
+
                     <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
                         {/* Left column: List of specimens collapse and Payment config */}
                         <div className="space-y-6 lg:col-span-8">
@@ -2567,15 +2768,82 @@ export default function SpecimenGroupForm({
                                                 key={specCalc.client_id}
                                                 className="space-y-3 rounded-xl border bg-muted/20 p-4"
                                             >
-                                                <div className="flex items-center justify-between border-b pb-2">
+                                                <div
+                                                    className={cn(
+                                                        'flex flex-wrap items-center justify-between gap-2 border-b pb-2',
+                                                        conflictedCodesByClientId[
+                                                            specCalc.client_id
+                                                        ] &&
+                                                            'border-destructive/40',
+                                                    )}
+                                                >
                                                     <div>
-                                                        <h5 className="text-sm font-bold text-foreground">
-                                                            Muestra #
-                                                            {specIdx + 1} -{' '}
-                                                            {
-                                                                specCalc.specimen_type_name
-                                                            }
-                                                        </h5>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <h5 className="text-sm font-bold text-foreground">
+                                                                Muestra #
+                                                                {specIdx + 1} -{' '}
+                                                                {
+                                                                    specCalc.specimen_type_name
+                                                                }
+                                                            </h5>
+                                                            {estimatedCodes[
+                                                                specCalc
+                                                                    .client_id
+                                                            ] && (
+                                                                <span
+                                                                    className={cn(
+                                                                        'inline-flex items-center rounded border px-2 py-0.5 font-mono text-[11px] font-bold',
+                                                                        conflictedCodesByClientId[
+                                                                            specCalc
+                                                                                .client_id
+                                                                        ]
+                                                                            ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                                                            : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+                                                                    )}
+                                                                >
+                                                                    {
+                                                                        estimatedCodes[
+                                                                            specCalc
+                                                                                .client_id
+                                                                        ]
+                                                                    }
+                                                                </span>
+                                                            )}
+                                                            {!specCalc.id &&
+                                                                specCalc.sequence_code && (
+                                                                    <RegenerateSequenceCodeButton
+                                                                        size="sm"
+                                                                        label="Regenerar"
+                                                                        hasConflict={Boolean(
+                                                                            conflictedCodesByClientId[
+                                                                                specCalc
+                                                                                    .client_id
+                                                                            ],
+                                                                        )}
+                                                                        disabled={
+                                                                            isRegeneratingCode ||
+                                                                            processing
+                                                                        }
+                                                                        onClick={() =>
+                                                                            setRegenerateTarget(
+                                                                                {
+                                                                                    clientId:
+                                                                                        specCalc.client_id,
+                                                                                    specimenTypeId:
+                                                                                        Number(
+                                                                                            specCalc.specimen_type,
+                                                                                        ),
+                                                                                    currentCode:
+                                                                                        String(
+                                                                                            specCalc.sequence_code,
+                                                                                        ),
+                                                                                    source: 'list',
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                )}
+                                                        </div>
                                                         <span className="text-xs text-muted-foreground">
                                                             Paciente:{' '}
                                                             <strong className="text-foreground">
@@ -3687,6 +3955,59 @@ export default function SpecimenGroupForm({
                     />
 
                     <div className="space-y-5 px-5 py-4">
+                        {nestedSpecimenToEditId &&
+                            nestedReservedCode &&
+                            !specimens.find(
+                                (s) => s.client_id === nestedSpecimenToEditId,
+                            )?.id && (
+                                <div
+                                    className={cn(
+                                        'flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3',
+                                        conflictedCodesByClientId[
+                                            nestedSpecimenToEditId
+                                        ]
+                                            ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                            : 'border-emerald-500/20 bg-emerald-500/5 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300',
+                                    )}
+                                >
+                                    <span className="flex items-center gap-2 text-xs font-semibold">
+                                        <Tag className="h-4 w-4 shrink-0" />
+                                        Código Reservado:
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        <span className="rounded border border-current/20 bg-background/60 px-2 py-0.5 font-mono text-xs font-bold">
+                                            {nestedReservedCode}
+                                        </span>
+                                        <RegenerateSequenceCodeButton
+                                            size="sm"
+                                            label="Regenerar"
+                                            hasConflict={Boolean(
+                                                conflictedCodesByClientId[
+                                                    nestedSpecimenToEditId
+                                                ],
+                                            )}
+                                            disabled={
+                                                isRegeneratingCode ||
+                                                !nestedSpecimenType
+                                            }
+                                            onClick={() =>
+                                                setRegenerateTarget({
+                                                    clientId:
+                                                        nestedSpecimenToEditId,
+                                                    specimenTypeId: parseInt(
+                                                        nestedSpecimenType,
+                                                        10,
+                                                    ),
+                                                    currentCode:
+                                                        nestedReservedCode,
+                                                    source: 'nested',
+                                                })
+                                            }
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
                         <div className="grid gap-2">
                             <div className="flex items-center gap-2">
                                 <Label
@@ -5415,6 +5736,18 @@ export default function SpecimenGroupForm({
                 specimensAdditionalDiscount={specimensAdditionalDiscount}
                 finalSubtotalVal={finalSubtotalVal}
                 onConfirm={submitGroupForm}
+            />
+
+            <RegenerateSequenceCodeDialog
+                open={Boolean(regenerateTarget)}
+                onOpenChange={(nextOpen) => {
+                    if (!nextOpen) {
+                        setRegenerateTarget(null);
+                    }
+                }}
+                currentCode={regenerateTarget?.currentCode || null}
+                isLoading={isRegeneratingCode}
+                onConfirm={handleConfirmRegenerateCode}
             />
         </>
     );

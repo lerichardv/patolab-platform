@@ -98,6 +98,15 @@ const permissionRows: PermissionRow[] = [
         },
     },
     {
+        label: 'Salarios de Usuarios',
+        description:
+            'Permite ver y editar salarios mensuales, tarifa por hora y deducciones de otros usuarios.',
+        module: 'Seguridad y Accesos',
+        slugs: {
+            view: 'users.view_salaries',
+        },
+    },
+    {
         label: 'Roles y Permisos',
         description: 'Administración de roles y asignación de permisos.',
         module: 'Seguridad y Accesos',
@@ -117,6 +126,72 @@ const permissionRows: PermissionRow[] = [
             create: 'user_commission_rules.create',
             edit: 'user_commission_rules.edit',
             delete: 'user_commission_rules.delete',
+        },
+    },
+    {
+        label: 'Comisiones Otorgadas (Visibilidad Global y Aprobación)',
+        description:
+            'Permite ver las comisiones de todos los usuarios y aprobarlas para liquidación en planilla.',
+        module: 'Seguridad y Accesos',
+        slugs: {
+            view: 'user_commissions.view_all',
+            manage: 'user_commissions.approve',
+        },
+    },
+    {
+        label: 'Marcaje de Asistencia Propia',
+        description:
+            'Permite registrar entrada y salida diaria desde el acceso rápido en la barra superior.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            manage: 'attendance.clock',
+        },
+    },
+    {
+        label: 'Entradas, Salidas y Vacaciones',
+        description:
+            'Control de marcajes, registro por código de empleado, resolución de tardanzas y vacaciones.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            view: 'attendance.view',
+            manage: 'attendance.manage',
+        },
+    },
+    {
+        label: 'Vacaciones de Usuarios',
+        description:
+            'Permite consultar el historial y resumen de vacaciones registradas por colaborador.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            view: 'vacations.view',
+        },
+    },
+    {
+        label: 'Planilla y Honorarios',
+        description:
+            'Resumen quincenal, gestión de préstamos/anticipos, cierres de planilla y pagos.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            view: 'payroll.view',
+            manage: 'payroll.manage',
+        },
+    },
+    {
+        label: 'Exportar Planilla y Boletas',
+        description:
+            'Permite descargar planilla en Excel, dispersión bancaria, planilla PDF y boletas individuales.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            manage: 'payroll.export',
+        },
+    },
+    {
+        label: 'Configuración de Planilla y Horarios',
+        description:
+            'Configuración de horarios normales, almuerzo, divisor de horas, horas extras y feriados.',
+        module: 'Planilla y Asistencia',
+        slugs: {
+            manage: 'payroll.settings',
         },
     },
     {
@@ -179,6 +254,15 @@ const permissionRows: PermissionRow[] = [
         module: 'Operaciones del Laboratorio',
         slugs: {
             view: 'report_editor.view',
+        },
+    },
+    {
+        label: 'Activar Edición en Reportes Finalizados',
+        description:
+            'Permite habilitar temporalmente la edición de reportes finalizados o entregados dentro del editor de reportes.',
+        module: 'Operaciones del Laboratorio',
+        slugs: {
+            manage: 'report_editor.enable_editing',
         },
     },
     {
@@ -277,6 +361,15 @@ const permissionRows: PermissionRow[] = [
         module: 'Operaciones del Laboratorio',
         slugs: {
             view: 'reports.keywords.view',
+        },
+    },
+    {
+        label: 'Reporte: Actividad por Usuario',
+        description:
+            'Permite consultar y exportar eventos y actividades por usuario en rangos de fechas y horas para validar horas extras.',
+        module: 'Operaciones del Laboratorio',
+        slugs: {
+            view: 'reports.user_activity.view',
         },
     },
     {

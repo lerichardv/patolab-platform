@@ -108,6 +108,14 @@ class DateFilterService
         }
 
         // 3. Absolute default
+        if ($defaultRange === 'all') {
+            return [
+                'from' => '',
+                'to' => '',
+                'range' => 'all',
+            ];
+        }
+
         if ($defaultRange === 'this_month') {
             return [
                 'from' => $today->copy()->startOfMonth()->toDateString(),

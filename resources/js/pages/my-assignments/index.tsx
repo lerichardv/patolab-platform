@@ -32,6 +32,7 @@ import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { toast } from 'sonner';
 import { loadMore as loadMoreAssignments } from '@/actions/App/Http/Controllers/MyAssignmentController';
 import { advanceStatus as advanceSpecimenStatus } from '@/actions/App/Http/Controllers/SpecimenController';
+import { CommissionApprovalDialog } from '@/components/commissions/commission-approval-dialog';
 import {
     DateRangePicker,
     setCookie,
@@ -628,6 +629,8 @@ export default function MyAssignmentsIndex({
     const [specimenToAdvance, setSpecimenToAdvance] = useState<Specimen | null>(
         null,
     );
+    const [commissionApprovalSpecimen, setCommissionApprovalSpecimen] =
+        useState<Specimen | null>(null);
 
     const [stickerSheetOpen, setStickerSheetOpen] = useState(false);
     const [stickerSheetType, setStickerSheetType] =
@@ -640,6 +643,12 @@ export default function MyAssignmentsIndex({
     );
 
     const handleAdvanceStatus = (specimen: Specimen) => {
+        if (specimen.next_status === 'finalized') {
+            setCommissionApprovalSpecimen(specimen);
+
+            return;
+        }
+
         setSpecimenToAdvance(specimen);
     };
 
@@ -662,6 +671,14 @@ export default function MyAssignmentsIndex({
                 },
                 onError: (err: any) => {
                     setSpecimenToAdvance(null);
+
+                    if (err?.commissions) {
+                        setCommissionApprovalSpecimen(specimen);
+                        toast.error(err.commissions);
+
+                        return;
+                    }
+
                     toast.error(
                         err?.status ||
                             err?.message ||
@@ -3009,6 +3026,21 @@ export default function MyAssignmentsIndex({
                 specimenIds={stickerTargetSpecimenIds}
                 cuttingsAvailable={stickerTargetCuttings}
                 autoStart={false}
+            />
+
+            <CommissionApprovalDialog
+                open={commissionApprovalSpecimen !== null}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setCommissionApprovalSpecimen(null);
+                    }
+                }}
+                specimenIdOrCode={commissionApprovalSpecimen?.id ?? null}
+                finalize={true}
+                onApproved={() => {
+                    setCommissionApprovalSpecimen(null);
+                    router.reload({ only: ['priorities'] });
+                }}
             />
         </>
     );

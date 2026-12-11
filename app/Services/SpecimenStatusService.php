@@ -3,12 +3,10 @@
 namespace App\Services;
 
 use App\Models\Credit;
-use App\Models\InvoiceSpecimen;
 use App\Models\Specimen;
 use App\Models\SpecimenType;
 use App\Models\SpecimenTypeState;
-use App\Models\UserCommission;
-use App\Models\UserCommissionRule;
+use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -268,6 +266,13 @@ class SpecimenStatusService
                 }
             }
 
+            if ($targetStatus === 'finalized') {
+                $actor = $user ?? auth()->user();
+                if ($actor instanceof User) {
+                    app(CommissionService::class)->generatePendingForSpecimenIfNeeded($specimen, $actor);
+                }
+            }
+
             if ($targetStatus === 'cancelled') {
                 $specimenUpdate['cancellation_reason'] = $options['cancellation_reason'] ?? null;
                 $specimenUpdate['cancelled_at'] = now();
@@ -288,8 +293,6 @@ class SpecimenStatusService
                         Log::warning('Error generating PDF for specimen '.$specimen->sequence_code.': '.$e->getMessage());
                     }
                 }
-
-                $this->calculateCommissions($specimen);
 
                 $this->sendFinalizationWhatsAppNotification($specimen);
             }
@@ -343,110 +346,6 @@ class SpecimenStatusService
                 app(InvoicePdfService::class)->generateAndStoreInvoice($invoiceToRegen);
             } catch (\Exception $e) {
                 Log::warning('Error regenerating invoice PDF during specimen cancellation: '.$e->getMessage());
-            }
-        }
-    }
-
-    /**
-     * Calculate and store pathologist commissions when the report is finalized.
-     */
-    public function calculateCommissions(Specimen $specimen): void
-    {
-        // 1. Get all assigned pathologists
-        $assignedUsers = $specimen->users()->withPivot(['macroscopy_access', 'microscopy_access'])->get();
-
-        // 2. Filter pathologists with macroscopy access
-        $macroUsers = $assignedUsers->filter(function ($user) {
-            return (bool) $user->pivot->macroscopy_access;
-        });
-
-        // 3. Filter pathologists with microscopy access
-        $microUsers = $assignedUsers->filter(function ($user) {
-            return (bool) $user->pivot->microscopy_access;
-        });
-
-        // 4. Calculate base amount for the specimen
-        $baseAmount = 0.00;
-        if ($specimen->is_group || ! empty($specimen->group_id)) {
-            $groupSpecimen = InvoiceSpecimen::where('specimen_id', $specimen->id)->first();
-            if ($groupSpecimen) {
-                $baseAmount = (float) $groupSpecimen->total;
-            }
-        } else {
-            $invoice = $specimen->invoiceRelation;
-            if ($invoice) {
-                $baseAmount = (float) $invoice->total;
-            }
-        }
-
-        // 5. Macroscopy commission: for all pathologists with macroscopy access
-        foreach ($macroUsers as $macroUser) {
-            $rule = UserCommissionRule::where('user_id', $macroUser->id)
-                ->where('specimen_type_id', $specimen->specimen_type)
-                ->where('specimen_type_examination_id', $specimen->specimen_type_examination)
-                ->first();
-
-            if ($rule && $rule->macroscopy_commission_enabled) {
-                $commissionAmount = 0.00;
-                if ($rule->macroscopy_calculation_type === 'fixed') {
-                    $commissionAmount = (float) $rule->macroscopy_commission_value;
-                } elseif ($rule->macroscopy_calculation_type === 'percentage') {
-                    $commissionAmount = ($baseAmount * (float) $rule->macroscopy_commission_value) / 100.00;
-                }
-
-                UserCommission::updateOrCreate(
-                    [
-                        'user_id' => $macroUser->id,
-                        'specimen_id' => $specimen->id,
-                        'phase' => 'macroscopy',
-                    ],
-                    [
-                        'user_commission_rule_id' => $rule->id,
-                        'specimen_base_amount' => $baseAmount,
-                        'calculated_comission_amount' => $commissionAmount,
-                        'user_commission_rule_applied' => $rule->toArray(),
-                        'created_by' => auth()->id() ?? $macroUser->id,
-                        'updated_by' => auth()->id(),
-                    ]
-                );
-            }
-        }
-
-        // 6. Microscopy commission: for all pathologists with microscopy access
-        $microCount = $microUsers->count();
-        foreach ($microUsers as $microUser) {
-            $rule = UserCommissionRule::where('user_id', $microUser->id)
-                ->where('specimen_type_id', $specimen->specimen_type)
-                ->where('specimen_type_examination_id', $specimen->specimen_type_examination)
-                ->first();
-
-            if ($rule && $rule->microscopy_commission_enabled) {
-                $commissionAmount = 0.00;
-                if ($rule->microscopy_calculation_type === 'fixed') {
-                    $commissionAmount = (float) $rule->microscopy_commission_value;
-                } elseif ($rule->microscopy_calculation_type === 'percentage') {
-                    $commissionAmount = ($baseAmount * (float) $rule->microscopy_commission_value) / 100.00;
-                }
-
-                if ($microCount > 1) {
-                    $commissionAmount = $commissionAmount / $microCount;
-                }
-
-                UserCommission::updateOrCreate(
-                    [
-                        'user_id' => $microUser->id,
-                        'specimen_id' => $specimen->id,
-                        'phase' => 'microscopy',
-                    ],
-                    [
-                        'user_commission_rule_id' => $rule->id,
-                        'specimen_base_amount' => $baseAmount,
-                        'calculated_comission_amount' => $commissionAmount,
-                        'user_commission_rule_applied' => $rule->toArray(),
-                        'created_by' => auth()->id() ?? $microUser->id,
-                        'updated_by' => auth()->id(),
-                    ]
-                );
             }
         }
     }

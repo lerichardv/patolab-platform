@@ -24,12 +24,14 @@ import { cn } from '@/lib/utils';
 export interface EnableEditingDialogProps {
     onConfirm: () => void;
     disabled?: boolean;
+    disabledTooltip?: string;
     className?: string;
 }
 
 export function EnableEditingDialog({
     onConfirm,
     disabled = false,
+    disabledTooltip = 'No tienes permiso para activar la edición de reportes finalizados.',
     className,
 }: EnableEditingDialogProps) {
     const triggerButton = (
@@ -61,10 +63,7 @@ export function EnableEditingDialog({
                         </span>
                     </TooltipTrigger>
                     <TooltipContent side="bottom" className="max-w-xs text-xs">
-                        <p>
-                            Solo el administrador o los patólogos asignados a la
-                            muestra pueden habilitar la edición.
-                        </p>
+                        <p>{disabledTooltip}</p>
                     </TooltipContent>
                 </Tooltip>
             </TooltipProvider>

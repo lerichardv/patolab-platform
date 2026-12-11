@@ -1,19 +1,11 @@
-import { Head, router } from '@inertiajs/react';
-import { usePage } from '@inertiajs/react';
+import { Head, router, usePage } from '@inertiajs/react';
 import debounce from 'lodash/debounce';
-import {
-    Edit2,
-    Plus,
-    Search,
-    Trash2,
-    Users,
-    FileSpreadsheet,
-} from 'lucide-react';
-import { useState, useCallback, useEffect } from 'react';
+import { Edit2, Plus, Search, Trash2, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import {
-    index as usersIndex,
     destroy as destroyUser,
+    index as usersIndex,
 } from '@/actions/App/Http/Controllers/UserController';
 import { Pagination } from '@/components/pagination';
 import {
@@ -26,6 +18,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -36,14 +29,16 @@ import {
     TableHeader,
     TableRow,
 } from '@/components/ui/table';
+import type {
+    BankOption,
+    DeductionPresetOption,
+    PayrollUser,
+} from './user-form';
 import UserSheet from './user-sheet';
 
-interface User {
+interface UserRow extends PayrollUser {
     id: number;
-    name: string;
-    email: string;
     active: boolean;
-    role_id?: number;
     role?: {
         id: number;
         name: string;
@@ -53,7 +48,7 @@ interface User {
 
 interface Props {
     users: {
-        data: User[];
+        data: UserRow[];
         links: any[];
         current_page: number;
         last_page: number;
@@ -62,51 +57,74 @@ interface Props {
         to: number;
     };
     roles: Array<{ id: number; name: string; slug: string }>;
+    banks: BankOption[];
+    deductionPresets: DeductionPresetOption[];
+    recommendedEmployeeCode?: string;
+    monthlyHoursDivisor: number;
+    canViewSalaries?: boolean;
     filters: {
         search?: string;
     };
 }
 
-export default function UsersIndex({ users, roles, filters }: Props) {
+export default function UsersIndex({
+    users,
+    roles,
+    banks,
+    deductionPresets,
+    recommendedEmployeeCode,
+    monthlyHoursDivisor,
+    canViewSalaries: canViewSalariesProp,
+    filters,
+}: Props) {
     const { auth } = usePage<any>().props;
+    const canViewSalaries =
+        canViewSalariesProp ??
+        Boolean(auth.permissions?.includes('users.view_salaries'));
     const [isSheetOpen, setIsSheetOpen] = useState(false);
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-    const [selectedUser, setSelectedUser] = useState<User | null>(null);
-    const [userToDelete, setUserToDelete] = useState<User | null>(null);
+    const [selectedUser, setSelectedUser] = useState<UserRow | null>(null);
+    const [userToDelete, setUserToDelete] = useState<UserRow | null>(null);
     const [search, setSearch] = useState(filters.search || '');
 
-    const handleFilterChange = (key: string, value: string) => {
-        router.get(
-            usersIndex().url,
-            { ...filters, [key]: value, page: 1 },
-            { preserveState: true, replace: true },
-        );
-    };
-
-    const debouncedSearch = useCallback(
-        debounce((value: string) => {
-            handleFilterChange('search', value);
-        }, 300),
+    const handleFilterChange = useCallback(
+        (key: string, value: string) => {
+            router.get(
+                usersIndex().url,
+                { ...filters, [key]: value, page: 1 },
+                { preserveState: true, replace: true },
+            );
+        },
         [filters],
+    );
+
+    const debouncedSearch = useMemo(
+        () =>
+            debounce((value: string) => {
+                handleFilterChange('search', value);
+            }, 300),
+        [handleFilterChange],
     );
 
     useEffect(() => {
         if (search !== (filters.search || '')) {
             debouncedSearch(search);
         }
-    }, [search]);
+
+        return () => debouncedSearch.cancel();
+    }, [search, debouncedSearch, filters.search]);
 
     const handleCreate = () => {
         setSelectedUser(null);
         setIsSheetOpen(true);
     };
 
-    const handleEdit = (user: User) => {
+    const handleEdit = (user: UserRow) => {
         setSelectedUser(user);
         setIsSheetOpen(true);
     };
 
-    const handleDeleteClick = (user: User) => {
+    const handleDeleteClick = (user: UserRow) => {
         setUserToDelete(user);
         setIsDeleteDialogOpen(true);
     };
@@ -135,12 +153,16 @@ export default function UsersIndex({ users, roles, filters }: Props) {
             <div className="flex h-full flex-1 flex-col gap-4 p-4">
                 <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                     <div>
-                        <h1 className="text-2xl font-bold tracking-tight">
-                            Usuarios
-                        </h1>
+                        <div className="flex items-center gap-2">
+                            <Users className="h-6 w-6 text-primary" />
+                            <h1 className="text-2xl font-bold tracking-tight">
+                                Usuarios
+                            </h1>
+                        </div>
                         <p className="text-muted-foreground">
-                            Administre el acceso de los colaboradores a la
-                            plataforma.
+                            {canViewSalaries
+                                ? 'Administre colaboradores, códigos de empleado, salarios y cuentas bancarias.'
+                                : 'Administre colaboradores, códigos de empleado y cuentas bancarias.'}
                         </p>
                     </div>
                     {auth.permissions?.includes('users.create') && (
@@ -154,14 +176,33 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                 </div>
 
                 <div className="flex items-center gap-4">
-                    <div className="relative max-w-sm flex-1">
-                        <Search className="absolute top-2.5 left-2 h-4 w-4 text-muted-foreground" />
+                    <div className="relative w-full max-w-sm">
+                        <Search className="absolute top-2.5 left-2.5 h-4 w-4 text-muted-foreground" />
                         <Input
-                            placeholder="Buscar por nombre o correo..."
-                            className="pl-8"
+                            placeholder="Buscar por nombre, correo o código..."
+                            className="w-full pr-8 pl-8"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    debouncedSearch.flush();
+                                }
+                            }}
                         />
+                        {search && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearch('');
+                                    debouncedSearch.cancel();
+                                    handleFilterChange('search', '');
+                                }}
+                                className="absolute top-2.5 right-2.5 text-muted-foreground transition-colors hover:text-foreground"
+                                title="Limpiar búsqueda"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        )}
                     </div>
                 </div>
 
@@ -169,9 +210,15 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                     <Table>
                         <TableHeader>
                             <TableRow>
+                                <TableHead>Código</TableHead>
                                 <TableHead>Nombre</TableHead>
                                 <TableHead>Correo</TableHead>
                                 <TableHead>Rol</TableHead>
+                                <TableHead>
+                                    {canViewSalaries
+                                        ? 'Planilla / Cuenta'
+                                        : 'Cuenta Bancaria'}
+                                </TableHead>
                                 <TableHead>Estado</TableHead>
                                 <TableHead className="text-right">
                                     Acciones
@@ -182,8 +229,8 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                             {users.data.length === 0 ? (
                                 <TableRow>
                                     <TableCell
-                                        colSpan={5}
-                                        className="h-24 text-center"
+                                        colSpan={7}
+                                        className="h-24 text-center text-muted-foreground"
                                     >
                                         No se encontraron usuarios.
                                     </TableCell>
@@ -191,10 +238,23 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                             ) : (
                                 users.data.map((user) => (
                                     <TableRow key={user.id}>
+                                        <TableCell>
+                                            {user.employee_code ? (
+                                                <span className="rounded border border-primary/20 bg-primary/5 px-1.5 py-0.5 font-mono text-xs font-bold text-primary">
+                                                    {user.employee_code}
+                                                </span>
+                                            ) : (
+                                                <span className="text-xs text-muted-foreground">
+                                                    —
+                                                </span>
+                                            )}
+                                        </TableCell>
                                         <TableCell className="font-medium">
                                             {user.name}
                                         </TableCell>
-                                        <TableCell>{user.email}</TableCell>
+                                        <TableCell className="text-sm text-muted-foreground">
+                                            {user.email}
+                                        </TableCell>
                                         <TableCell>
                                             {user.role?.name || (
                                                 <span className="text-xs text-muted-foreground italic">
@@ -203,32 +263,106 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                                             )}
                                         </TableCell>
                                         <TableCell>
-                                            <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
+                                            <div className="flex flex-col text-xs">
+                                                {canViewSalaries &&
+                                                    (user.receives_payroll ? (
+                                                        <span className="font-mono font-medium text-foreground">
+                                                            L.{' '}
+                                                            {(
+                                                                parseFloat(
+                                                                    String(
+                                                                        user.monthly_salary ||
+                                                                            0,
+                                                                    ),
+                                                                ) / 2
+                                                            ).toLocaleString(
+                                                                'es-HN',
+                                                                {
+                                                                    minimumFractionDigits: 2,
+                                                                    maximumFractionDigits: 2,
+                                                                },
+                                                            )}{' '}
+                                                            / quinc.
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-muted-foreground">
+                                                            Sin planilla fija
+                                                        </span>
+                                                    ))}
+                                                {user.bank_account_number ? (
+                                                    <span className="font-mono text-[11px] text-muted-foreground">
+                                                        {user.bank?.name
+                                                            ? `${user.bank.name} · `
+                                                            : ''}
+                                                        {
+                                                            user.bank_account_number
+                                                        }
+                                                    </span>
+                                                ) : (
+                                                    !canViewSalaries && (
+                                                        <span className="text-muted-foreground">
+                                                            —
+                                                        </span>
+                                                    )
+                                                )}
+                                                {canViewSalaries &&
+                                                    user.profile_deductions &&
+                                                    user.profile_deductions.filter(
+                                                        (d) =>
+                                                            d.status ===
+                                                            'active',
+                                                    ).length > 0 && (
+                                                        <span className="text-[11px] text-muted-foreground">
+                                                            {
+                                                                user.profile_deductions.filter(
+                                                                    (d) =>
+                                                                        d.status ===
+                                                                        'active',
+                                                                ).length
+                                                            }{' '}
+                                                            deducción(es)
+                                                            activa(s)
+                                                        </span>
+                                                    )}
+                                            </div>
+                                        </TableCell>
+                                        <TableCell>
+                                            <Badge
+                                                variant="secondary"
+                                                className="rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                            >
                                                 Activo
-                                            </span>
+                                            </Badge>
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            {user.id !== auth.user.id ? (
-                                                <div className="flex justify-end gap-2">
-                                                    {auth.permissions?.includes(
-                                                        'users.edit',
-                                                    ) && (
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            onClick={() =>
-                                                                handleEdit(user)
-                                                            }
-                                                        >
-                                                            <Edit2 className="h-4 w-4" />
-                                                        </Button>
-                                                    )}
-                                                    {auth.permissions?.includes(
+                                            <div className="flex items-center justify-end gap-2">
+                                                {user.id === auth.user.id && (
+                                                    <span className="text-xs text-muted-foreground italic">
+                                                        Tú
+                                                    </span>
+                                                )}
+                                                {auth.permissions?.includes(
+                                                    'users.edit',
+                                                ) && (
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        title="Editar usuario"
+                                                        onClick={() =>
+                                                            handleEdit(user)
+                                                        }
+                                                    >
+                                                        <Edit2 className="h-4 w-4" />
+                                                    </Button>
+                                                )}
+                                                {user.id !== auth.user.id &&
+                                                    auth.permissions?.includes(
                                                         'users.delete',
                                                     ) && (
                                                         <Button
                                                             variant="ghost"
                                                             size="icon"
+                                                            title="Desactivar usuario"
                                                             className="text-destructive"
                                                             onClick={() =>
                                                                 handleDeleteClick(
@@ -239,12 +373,7 @@ export default function UsersIndex({ users, roles, filters }: Props) {
                                                             <Trash2 className="h-4 w-4" />
                                                         </Button>
                                                     )}
-                                                </div>
-                                            ) : (
-                                                <span className="pr-2 text-xs text-muted-foreground italic">
-                                                    Tú
-                                                </span>
-                                            )}
+                                            </div>
                                         </TableCell>
                                     </TableRow>
                                 ))
@@ -266,6 +395,11 @@ export default function UsersIndex({ users, roles, filters }: Props) {
             <UserSheet
                 user={selectedUser}
                 roles={roles}
+                banks={banks}
+                deductionPresets={deductionPresets}
+                recommendedEmployeeCode={recommendedEmployeeCode}
+                monthlyHoursDivisor={monthlyHoursDivisor}
+                canViewSalaries={canViewSalaries}
                 open={isSheetOpen}
                 onOpenChange={setIsSheetOpen}
             />

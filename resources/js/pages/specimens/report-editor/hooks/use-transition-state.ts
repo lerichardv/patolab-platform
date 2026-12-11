@@ -11,6 +11,7 @@ export interface UseTransitionStateOptions {
     statusDoc: Y.Doc | null;
     specimenStatusRef: React.MutableRefObject<SpecimenStatus>;
     setSessionEditingEnabled: (enabled: boolean) => void;
+    onCommissionsRequired?: () => void;
 }
 
 export function useTransitionState({
@@ -18,6 +19,7 @@ export function useTransitionState({
     statusDoc,
     specimenStatusRef,
     setSessionEditingEnabled,
+    onCommissionsRequired,
 }: UseTransitionStateOptions) {
     const [unsignedPathologists, setUnsignedPathologists] = useState<
         SpecimenUserRelation[]
@@ -74,7 +76,10 @@ export function useTransitionState({
                         }
                     },
                     onError: (errors) => {
-                        if (errors && errors.error) {
+                        if (errors && (errors as any).commissions) {
+                            toast.error((errors as any).commissions as string);
+                            onCommissionsRequired?.();
+                        } else if (errors && errors.error) {
                             toast.error(errors.error);
                         } else if (errors && typeof errors === 'object') {
                             const firstKey = Object.keys(errors)[0];
@@ -95,7 +100,13 @@ export function useTransitionState({
                 },
             );
         },
-        [specimen, statusDoc, specimenStatusRef, setSessionEditingEnabled],
+        [
+            specimen,
+            statusDoc,
+            specimenStatusRef,
+            setSessionEditingEnabled,
+            onCommissionsRequired,
+        ],
     );
 
     const completeMacroscopy = useCallback(() => {

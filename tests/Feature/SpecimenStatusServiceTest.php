@@ -307,6 +307,7 @@ test('transition to finalized with requires_report false skips signature check',
         'specimen_category' => $category->id,
         'referrer' => $referrer->id,
         'priority_id' => $priority->id,
+        'commissions_configured_at' => now(),
     ]);
 
     $specimen->users()->attach($pathologist->id, ['macroscopy_access' => true, 'microscopy_access' => true]);

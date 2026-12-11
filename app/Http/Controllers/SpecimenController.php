@@ -26,6 +26,7 @@ use App\Models\SpecimenTypeExamination;
 use App\Models\SpecimenTypeTemplate;
 use App\Models\SpecimenUser;
 use App\Models\User;
+use App\Services\CommissionService;
 use App\Services\DateFilterService;
 use App\Services\ImageOptimizerService;
 use App\Services\InvoiceCalculationService;
@@ -34,6 +35,7 @@ use App\Services\InvoicePdfService;
 use App\Services\ReportPdfService;
 use App\Services\ResendService;
 use App\Services\SpecimenBoardQueryService;
+use App\Services\SpecimenSequenceService;
 use App\Services\SpecimenStatusService;
 use App\Services\WhatsAppService;
 use Carbon\Carbon;
@@ -292,303 +294,338 @@ class SpecimenController extends Controller
             'insumos.*.id' => 'required|exists:products,id',
             'insumos.*.quantity' => 'required|integer|min:1',
             'insumos.*.price' => 'required|numeric|min:0',
+        ], [
+            'reserved_code.unique' => SpecimenSequenceService::duplicateCodeMessage(':input'),
         ]);
 
         $specimen = null;
         $invoice = null;
         $paymentInvoice = null;
 
-        DB::transaction(function () use ($request, $validated, &$specimen, &$invoice, &$paymentInvoice) {
-            $isCredit = $validated['payment_type'] === 'credit';
-            $caiRange = CaiRange::where('status', 'active')->lockForUpdate()->first();
-            if (! $caiRange && ! $isCredit) {
-                throw new \Exception('No hay un rango CAI activo configurado en el sistema.');
-            }
-
-            $defaultLocationId = Setting::where('setting_key', 'default_location_id')->value('setting_value');
-            $locationId = $caiRange ? $caiRange->location_id : ($defaultLocationId ? (int) $defaultLocationId : (Location::first()?->id ?? 1));
-
-            $sequenceCode = $validated['reserved_code'] ?? null;
-            if (! $sequenceCode) {
-                $sequence = Sequence::where('location_id', $locationId)
-                    ->where('specimen_type', $validated['specimen_type'])
-                    ->where('active', true)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $sequence) {
-                    throw new \Exception('No hay una secuencia de numeración activa configurada para esta sucursal y tipo de muestra.');
+        try {
+            DB::transaction(function () use ($request, $validated, &$specimen, &$invoice, &$paymentInvoice) {
+                $isCredit = $validated['payment_type'] === 'credit';
+                $caiRange = CaiRange::where('status', 'active')->lockForUpdate()->first();
+                if (! $caiRange && ! $isCredit) {
+                    throw new \Exception('No hay un rango CAI activo configurado en el sistema.');
                 }
 
-                // Find next available sequence code
-                $currentMonth = now()->format('m');
-                $currentYear = now()->format('Y');
-                do {
-                    $paddedSeq = str_pad($sequence->current_sequence, $sequence->fill ?? 4, '0', STR_PAD_LEFT);
-                    $paddedMonth = str_pad($currentMonth, 2, '0', STR_PAD_LEFT);
-                    $sequenceCode = $sequence->prefix.$sequence->separator.$paddedSeq.$sequence->separator.$paddedMonth.$sequence->separator.$currentYear;
+                $defaultLocationId = Setting::where('setting_key', 'default_location_id')->value('setting_value');
+                $locationId = $caiRange ? $caiRange->location_id : ($defaultLocationId ? (int) $defaultLocationId : (Location::first()?->id ?? 1));
 
-                    $exists = Specimen::where('sequence_code', $sequenceCode)->exists();
-                    if ($exists) {
-                        $sequence->increment('current_sequence');
-                    }
-                } while ($exists);
-
-                // Increment current sequence
-                $sequence->increment('current_sequence');
-            }
-
-            $specimenData = $validated;
-            $autoReceivedAt = $request->has('auto_received_at')
-                ? $request->boolean('auto_received_at')
-                : true;
-            $specimenData['auto_received_at'] = $autoReceivedAt;
-            if ($autoReceivedAt) {
-                $specimenData['received_at'] = now();
-            } else {
-                $specimenData['received_at'] = ! empty($validated['received_at'])
-                    ? Carbon::parse($validated['received_at'])->format('Y-m-d 00:00:00')
-                    : now();
-            }
-            unset(
-                $specimenData['reserved_code'],
-                $specimenData['quantity'],
-                $specimenData['amount'],
-                $specimenData['discount'],
-                $specimenData['payment_type'],
-                $specimenData['proof_of_payment'],
-                $specimenData['insumos'],
-                $specimenData['has_initial_payment'],
-                $specimenData['initial_payment_amount'],
-                $specimenData['initial_payment_type'],
-                $specimenData['payment_method_date'],
-                $specimenData['cash_value'],
-                $specimenData['check_number'],
-                $specimenData['check_value'],
-                $specimenData['card_last_4'],
-                $specimenData['card_value_charged'],
-                $specimenData['card_expiration'],
-                $specimenData['card_authorization_code'],
-                $specimenData['transfer_bank_id'],
-                $specimenData['transfer_value'],
-                $specimenData['transfer_authorization_code']
-            );
-
-            if ($request->hasFile('medical_order_file')) {
-                $path = $this->storeUploadedFile($request->file('medical_order_file'), 'medical_orders');
-                $specimenData['medical_order_file'] = $path;
-            }
-
-            $specimenData['sequence_code'] = $sequenceCode;
-            $specimenData['location_id'] = $locationId;
-            $specimenData['access_token'] = Str::random(32);
-            $specimenData['delivery_token'] = Str::random(32);
-
-            $specimen = Specimen::create($specimenData);
-
-            if (! empty($validated['insumos'])) {
-                foreach ($validated['insumos'] as $insumo) {
-                    $specimen->products()->attach($insumo['id'], [
-                        'quantity' => $insumo['quantity'],
-                        'price' => $insumo['price'],
-                    ]);
-
-                    $remaining = (int) $insumo['quantity'];
-                    $inventories = Inventory::where('product', $insumo['id'])
+                $sequenceCode = $validated['reserved_code'] ?? null;
+                if (! $sequenceCode) {
+                    $sequence = Sequence::where('location_id', $locationId)
+                        ->where('specimen_type', $validated['specimen_type'])
                         ->where('active', true)
-                        ->where('quantity', '>', 0)
-                        ->orderBy('id', 'asc')
-                        ->get();
+                        ->lockForUpdate()
+                        ->first();
 
-                    $totalAvailableStock = $inventories->sum('quantity');
-
-                    if ($totalAvailableStock < $remaining) {
-                        $product = Product::find($insumo['id']);
-                        throw new \Exception('Stock insuficiente para el insumo: '.($product ? $product->name : 'ID '.$insumo['id']).". Solicitado: {$remaining}, Disponible: {$totalAvailableStock}.");
+                    if (! $sequence) {
+                        throw new \Exception('No hay una secuencia de numeración activa configurada para esta sucursal y tipo de muestra.');
                     }
 
-                    foreach ($inventories as $inv) {
-                        if ($remaining <= 0) {
-                            break;
+                    // Find next available sequence code
+                    $currentMonth = now()->format('m');
+                    $currentYear = now()->format('Y');
+                    do {
+                        $paddedSeq = str_pad($sequence->current_sequence, $sequence->fill ?? 4, '0', STR_PAD_LEFT);
+                        $paddedMonth = str_pad($currentMonth, 2, '0', STR_PAD_LEFT);
+                        $sequenceCode = $sequence->prefix.$sequence->separator.$paddedSeq.$sequence->separator.$paddedMonth.$sequence->separator.$currentYear;
+
+                        $exists = Specimen::where('sequence_code', $sequenceCode)->exists();
+                        if ($exists) {
+                            $sequence->increment('current_sequence');
+                        }
+                    } while ($exists);
+
+                    // Increment current sequence
+                    $sequence->increment('current_sequence');
+                }
+
+                $assignedInBatch = [];
+                SpecimenSequenceService::assertCodeAvailableOrFail($sequenceCode, $assignedInBatch, 'reserved_code');
+
+                $specimenData = $validated;
+                $autoReceivedAt = $request->has('auto_received_at')
+                    ? $request->boolean('auto_received_at')
+                    : true;
+                $specimenData['auto_received_at'] = $autoReceivedAt;
+                if ($autoReceivedAt) {
+                    $specimenData['received_at'] = now();
+                } else {
+                    $specimenData['received_at'] = ! empty($validated['received_at'])
+                        ? Carbon::parse($validated['received_at'])->format('Y-m-d 00:00:00')
+                        : now();
+                }
+                unset(
+                    $specimenData['reserved_code'],
+                    $specimenData['quantity'],
+                    $specimenData['amount'],
+                    $specimenData['discount'],
+                    $specimenData['payment_type'],
+                    $specimenData['proof_of_payment'],
+                    $specimenData['insumos'],
+                    $specimenData['has_initial_payment'],
+                    $specimenData['initial_payment_amount'],
+                    $specimenData['initial_payment_type'],
+                    $specimenData['payment_method_date'],
+                    $specimenData['cash_value'],
+                    $specimenData['check_number'],
+                    $specimenData['check_value'],
+                    $specimenData['card_last_4'],
+                    $specimenData['card_value_charged'],
+                    $specimenData['card_expiration'],
+                    $specimenData['card_authorization_code'],
+                    $specimenData['transfer_bank_id'],
+                    $specimenData['transfer_value'],
+                    $specimenData['transfer_authorization_code']
+                );
+
+                if ($request->hasFile('medical_order_file')) {
+                    $path = $this->storeUploadedFile($request->file('medical_order_file'), 'medical_orders');
+                    $specimenData['medical_order_file'] = $path;
+                }
+
+                $specimenData['sequence_code'] = $sequenceCode;
+                $specimenData['location_id'] = $locationId;
+                $specimenData['access_token'] = Str::random(32);
+                $specimenData['delivery_token'] = Str::random(32);
+
+                $specimen = Specimen::create($specimenData);
+
+                if (! empty($validated['insumos'])) {
+                    foreach ($validated['insumos'] as $insumo) {
+                        $specimen->products()->attach($insumo['id'], [
+                            'quantity' => $insumo['quantity'],
+                            'price' => $insumo['price'],
+                        ]);
+
+                        $remaining = (int) $insumo['quantity'];
+                        $inventories = Inventory::where('product', $insumo['id'])
+                            ->where('active', true)
+                            ->where('quantity', '>', 0)
+                            ->orderBy('id', 'asc')
+                            ->get();
+
+                        $totalAvailableStock = $inventories->sum('quantity');
+
+                        if ($totalAvailableStock < $remaining) {
+                            $product = Product::find($insumo['id']);
+                            throw new \Exception('Stock insuficiente para el insumo: '.($product ? $product->name : 'ID '.$insumo['id']).". Solicitado: {$remaining}, Disponible: {$totalAvailableStock}.");
                         }
 
-                        $before = $inv->quantity;
-                        if ($inv->quantity >= $remaining) {
-                            $inv->quantity -= $remaining;
-                            $inv->save();
+                        foreach ($inventories as $inv) {
+                            if ($remaining <= 0) {
+                                break;
+                            }
 
-                            $this->logInventoryMovement($inv, -$remaining, $before, $inv->quantity);
-                            $remaining = 0;
-                        } else {
-                            $subtracted = $inv->quantity;
-                            $remaining -= $subtracted;
-                            $inv->quantity = 0;
-                            $inv->save();
+                            $before = $inv->quantity;
+                            if ($inv->quantity >= $remaining) {
+                                $inv->quantity -= $remaining;
+                                $inv->save();
 
-                            $this->logInventoryMovement($inv, -$subtracted, $before, 0);
+                                $this->logInventoryMovement($inv, -$remaining, $before, $inv->quantity);
+                                $remaining = 0;
+                            } else {
+                                $subtracted = $inv->quantity;
+                                $remaining -= $subtracted;
+                                $inv->quantity = 0;
+                                $inv->save();
+
+                                $this->logInventoryMovement($inv, -$subtracted, $before, 0);
+                            }
                         }
                     }
                 }
-            }
 
-            $maxOrder = PrioritySpecimenOrder::where('priority_id', $validated['priority_id'])->max('order') ?? 0;
-            PrioritySpecimenOrder::create([
-                'priority_id' => $validated['priority_id'],
-                'specimen_id' => $specimen->id,
-                'order' => $maxOrder + 1,
-            ]);
+                $maxOrder = PrioritySpecimenOrder::where('priority_id', $validated['priority_id'])->max('order') ?? 0;
+                PrioritySpecimenOrder::create([
+                    'priority_id' => $validated['priority_id'],
+                    'specimen_id' => $specimen->id,
+                    'order' => $maxOrder + 1,
+                ]);
 
-            $invoiceNumber = null;
-            $fullInvoiceNumber = null;
-            $caiRangeId = null;
+                $invoiceNumber = null;
+                $fullInvoiceNumber = null;
+                $caiRangeId = null;
 
-            if (! $isCredit && $caiRange) {
-                do {
-                    $nextNumber = $caiRange->last_used_number + 1;
-                    $invoiceNumber = str_pad($nextNumber, 8, '0', STR_PAD_LEFT);
-                    $fullInvoiceNumber = $caiRange->full_prefix.$invoiceNumber;
+                if (! $isCredit && $caiRange) {
+                    do {
+                        $nextNumber = $caiRange->last_used_number + 1;
+                        $invoiceNumber = str_pad($nextNumber, 8, '0', STR_PAD_LEFT);
+                        $fullInvoiceNumber = $caiRange->full_prefix.$invoiceNumber;
 
-                    $exists = Invoice::where('full_invoice_number', $fullInvoiceNumber)->exists();
-                    if ($exists) {
-                        $caiRange->increment('last_used_number');
-                        if ($caiRange->last_used_number >= $caiRange->end_number) {
-                            $caiRange->update(['status' => 'exhausted']);
-                            throw new \Exception('El rango CAI activo se ha agotado al buscar un número de factura disponible.');
+                        $exists = Invoice::where('full_invoice_number', $fullInvoiceNumber)->exists();
+                        if ($exists) {
+                            $caiRange->increment('last_used_number');
+                            if ($caiRange->last_used_number >= $caiRange->end_number) {
+                                $caiRange->update(['status' => 'exhausted']);
+                                throw new \Exception('El rango CAI activo se ha agotado al buscar un número de factura disponible.');
+                            }
                         }
-                    }
-                } while ($exists);
-                $caiRangeId = $caiRange->id;
-            }
+                    } while ($exists);
+                    $caiRangeId = $caiRange->id;
+                }
 
-            $proofOfPaymentPath = null;
-            if ($validated['payment_type'] === 'credit') {
-                if ($request->boolean('has_initial_payment')) {
-                    if (in_array($request->input('initial_payment_type'), ['credit card', 'bank transfer', 'check']) && $request->hasFile('proof_of_payment')) {
-                        $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
+                $proofOfPaymentPath = null;
+                if ($validated['payment_type'] === 'credit') {
+                    if ($request->boolean('has_initial_payment')) {
+                        if (in_array($request->input('initial_payment_type'), ['credit card', 'bank transfer', 'check']) && $request->hasFile('proof_of_payment')) {
+                            $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
+                        } else {
+                            $proofOfPaymentPath = null;
+                        }
                     } else {
                         $proofOfPaymentPath = null;
                     }
-                } else {
+                } elseif ($request->hasFile('proof_of_payment')) {
+                    $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
+                } elseif ($validated['payment_type'] === 'mixed') {
                     $proofOfPaymentPath = null;
-                }
-            } elseif ($request->hasFile('proof_of_payment')) {
-                $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
-            } elseif ($validated['payment_type'] === 'mixed') {
-                $proofOfPaymentPath = null;
-            } else {
-                $proofOfPaymentPath = 'Efectivo';
-            }
-
-            $insumosTotal = 0.00;
-            if (! empty($validated['insumos'])) {
-                foreach ($validated['insumos'] as $insumo) {
-                    $insumosTotal += (float) $insumo['price'] * (int) $insumo['quantity'];
-                }
-            }
-
-            $amount = (float) $validated['amount'];
-            $discount = (float) $validated['discount'];
-            $subtotal = $amount - $discount;
-
-            if ($validated['payment_type'] === 'mixed') {
-                InvoicePaymentService::validateTotal($request->input('payments', []), $subtotal);
-            }
-
-            if ($request->boolean('has_initial_payment') && (float) $validated['initial_payment_amount'] > $subtotal) {
-                throw ValidationException::withMessages([
-                    'initial_payment_amount' => ['El monto del pago inicial no puede superar el total de la factura (L. '.number_format($subtotal, 2).').'],
-                ]);
-            }
-
-            $creditId = null;
-            $initialPaymentAmount = 0.00;
-            if ($validated['payment_type'] === 'credit') {
-                $initialPaymentAmount = $request->boolean('has_initial_payment') ? (float) $validated['initial_payment_amount'] : 0.00;
-                $credit = Credit::create([
-                    'customer_id' => $specimen->customer,
-                    'credit_amount' => $subtotal,
-                    'amount_paid' => $initialPaymentAmount,
-                    'amount_remaining' => $subtotal - $initialPaymentAmount,
-                    'specimen_id' => $specimen->id,
-                ]);
-                $creditId = $credit->id;
-            }
-
-            $isCustomAmount = ! empty($validated['custom_amount_enabled']) && (float) ($validated['custom_amount'] ?? 0) > 0;
-            $customAmountVal = $isCustomAmount ? (float) $validated['custom_amount'] : 0.00;
-            $customAmountReasonVal = $isCustomAmount ? ($validated['custom_amount_reason'] ?? null) : null;
-
-            $totalPaid = in_array($validated['payment_type'], ['cash', 'credit card', 'bank transfer', 'check', 'mixed']) ? $subtotal : $initialPaymentAmount;
-
-            $qty = (int) ($validated['quantity'] ?? 1);
-            $basePriceTotal = $amount - $customAmountVal;
-            $unitPrice = $qty > 0 ? ($basePriceTotal / $qty) : $basePriceTotal;
-
-            $individualCustomerId = ($request->boolean('has_individual_customer') && $request->filled('individual_customer_id'))
-                ? (int) $request->input('individual_customer_id')
-                : (int) $specimen->customer;
-
-            $invoice = Invoice::create([
-                'full_invoice_number' => $fullInvoiceNumber,
-                'invoice_number' => $invoiceNumber,
-                'cai_range_id' => $caiRangeId,
-                'customer_id' => $specimen->customer,
-                'individual_customer_id' => $individualCustomerId,
-                'created_by_id' => auth()->id(),
-                'specimen_id' => $specimen->id,
-                'payment_type' => $validated['payment_type'],
-                'invoice_date' => $fullInvoiceNumber ? now() : null,
-                'credit_payment_id' => $creditId,
-                'quantity' => $qty,
-                'amount' => $unitPrice,
-                'discount' => $discount,
-                'subtotal' => $subtotal,
-                'exempt_amount' => max(0.00, $subtotal - $customAmountVal),
-                'tax_exempt_amount' => $customAmountVal,
-                'taxable_amount_15' => 0.00,
-                'taxable_amount_18' => 0.00,
-                'isv_15' => 0.00,
-                'isv_18' => 0.00,
-                'total' => $subtotal,
-                'total_paid' => $totalPaid,
-                'proof_of_payment' => $proofOfPaymentPath,
-                'invoice_file' => '',
-                'custom_amount' => $customAmountVal,
-                'custom_amount_reason' => $customAmountReasonVal,
-                'age_discount_type' => $validated['age_discount_type'] ?? null,
-                'age_discount_amount' => (float) ($validated['age_discount_amount'] ?? 0.00),
-                'payment_method_date' => $validated['payment_method_date'] ?? null,
-                'cash_value' => isset($validated['cash_value']) ? (float) $validated['cash_value'] : null,
-                'check_number' => $validated['check_number'] ?? null,
-                'check_value' => isset($validated['check_value']) ? (float) $validated['check_value'] : null,
-                'card_last_4' => $validated['card_last_4'] ?? null,
-                'card_value_charged' => isset($validated['card_value_charged']) ? (float) $validated['card_value_charged'] : null,
-                'card_expiration' => $validated['card_expiration'] ?? null,
-                'card_authorization_code' => $validated['card_authorization_code'] ?? null,
-                'transfer_bank_id' => $validated['transfer_bank_id'] ?? null,
-                'transfer_value' => isset($validated['transfer_value']) ? (float) $validated['transfer_value'] : null,
-                'transfer_authorization_code' => $validated['transfer_authorization_code'] ?? null,
-            ]);
-
-            if ($invoice->payment_type === 'mixed') {
-                InvoicePaymentService::savePayments($invoice, $request->input('payments', []), $request);
-            }
-
-            $calculatedItems = [];
-            $settingsMap = Setting::all()->pluck('setting_value', 'setting_key')->toArray();
-
-            if ($request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
-                $examItems = $request->input('examinations');
-                $examIds = array_filter(array_column($examItems, 'examination_id'));
-                if (count($examIds) > 0) {
-                    $specimen->examinations()->sync($examIds);
+                } else {
+                    $proofOfPaymentPath = 'Efectivo';
                 }
 
-                foreach ($examItems as $item) {
-                    if (empty($item['examination_id'])) {
-                        continue;
+                $insumosTotal = 0.00;
+                if (! empty($validated['insumos'])) {
+                    foreach ($validated['insumos'] as $insumo) {
+                        $insumosTotal += (float) $insumo['price'] * (int) $insumo['quantity'];
                     }
-                    $calcItem = InvoiceCalculationService::calculateItem($item, null, $settingsMap);
+                }
+
+                $amount = (float) $validated['amount'];
+                $discount = (float) $validated['discount'];
+                $subtotal = $amount - $discount;
+
+                if ($validated['payment_type'] === 'mixed') {
+                    InvoicePaymentService::validateTotal($request->input('payments', []), $subtotal);
+                }
+
+                if ($request->boolean('has_initial_payment') && (float) $validated['initial_payment_amount'] > $subtotal) {
+                    throw ValidationException::withMessages([
+                        'initial_payment_amount' => ['El monto del pago inicial no puede superar el total de la factura (L. '.number_format($subtotal, 2).').'],
+                    ]);
+                }
+
+                $creditId = null;
+                $initialPaymentAmount = 0.00;
+                if ($validated['payment_type'] === 'credit') {
+                    $initialPaymentAmount = $request->boolean('has_initial_payment') ? (float) $validated['initial_payment_amount'] : 0.00;
+                    $credit = Credit::create([
+                        'customer_id' => $specimen->customer,
+                        'credit_amount' => $subtotal,
+                        'amount_paid' => $initialPaymentAmount,
+                        'amount_remaining' => $subtotal - $initialPaymentAmount,
+                        'specimen_id' => $specimen->id,
+                    ]);
+                    $creditId = $credit->id;
+                }
+
+                $isCustomAmount = ! empty($validated['custom_amount_enabled']) && (float) ($validated['custom_amount'] ?? 0) > 0;
+                $customAmountVal = $isCustomAmount ? (float) $validated['custom_amount'] : 0.00;
+                $customAmountReasonVal = $isCustomAmount ? ($validated['custom_amount_reason'] ?? null) : null;
+
+                $totalPaid = in_array($validated['payment_type'], ['cash', 'credit card', 'bank transfer', 'check', 'mixed']) ? $subtotal : $initialPaymentAmount;
+
+                $qty = (int) ($validated['quantity'] ?? 1);
+                $basePriceTotal = $amount - $customAmountVal;
+                $unitPrice = $qty > 0 ? ($basePriceTotal / $qty) : $basePriceTotal;
+
+                $individualCustomerId = ($request->boolean('has_individual_customer') && $request->filled('individual_customer_id'))
+                    ? (int) $request->input('individual_customer_id')
+                    : (int) $specimen->customer;
+
+                $invoice = Invoice::create([
+                    'full_invoice_number' => $fullInvoiceNumber,
+                    'invoice_number' => $invoiceNumber,
+                    'cai_range_id' => $caiRangeId,
+                    'customer_id' => $specimen->customer,
+                    'individual_customer_id' => $individualCustomerId,
+                    'created_by_id' => auth()->id(),
+                    'specimen_id' => $specimen->id,
+                    'payment_type' => $validated['payment_type'],
+                    'invoice_date' => $fullInvoiceNumber ? now() : null,
+                    'credit_payment_id' => $creditId,
+                    'quantity' => $qty,
+                    'amount' => $unitPrice,
+                    'discount' => $discount,
+                    'subtotal' => $subtotal,
+                    'exempt_amount' => max(0.00, $subtotal - $customAmountVal),
+                    'tax_exempt_amount' => $customAmountVal,
+                    'taxable_amount_15' => 0.00,
+                    'taxable_amount_18' => 0.00,
+                    'isv_15' => 0.00,
+                    'isv_18' => 0.00,
+                    'total' => $subtotal,
+                    'total_paid' => $totalPaid,
+                    'proof_of_payment' => $proofOfPaymentPath,
+                    'invoice_file' => '',
+                    'custom_amount' => $customAmountVal,
+                    'custom_amount_reason' => $customAmountReasonVal,
+                    'age_discount_type' => $validated['age_discount_type'] ?? null,
+                    'age_discount_amount' => (float) ($validated['age_discount_amount'] ?? 0.00),
+                    'payment_method_date' => $validated['payment_method_date'] ?? null,
+                    'cash_value' => isset($validated['cash_value']) ? (float) $validated['cash_value'] : null,
+                    'check_number' => $validated['check_number'] ?? null,
+                    'check_value' => isset($validated['check_value']) ? (float) $validated['check_value'] : null,
+                    'card_last_4' => $validated['card_last_4'] ?? null,
+                    'card_value_charged' => isset($validated['card_value_charged']) ? (float) $validated['card_value_charged'] : null,
+                    'card_expiration' => $validated['card_expiration'] ?? null,
+                    'card_authorization_code' => $validated['card_authorization_code'] ?? null,
+                    'transfer_bank_id' => $validated['transfer_bank_id'] ?? null,
+                    'transfer_value' => isset($validated['transfer_value']) ? (float) $validated['transfer_value'] : null,
+                    'transfer_authorization_code' => $validated['transfer_authorization_code'] ?? null,
+                ]);
+
+                if ($invoice->payment_type === 'mixed') {
+                    InvoicePaymentService::savePayments($invoice, $request->input('payments', []), $request);
+                }
+
+                $calculatedItems = [];
+                $settingsMap = Setting::all()->pluck('setting_value', 'setting_key')->toArray();
+
+                if ($request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
+                    $examItems = $request->input('examinations');
+                    $examIds = array_filter(array_column($examItems, 'examination_id'));
+                    if (count($examIds) > 0) {
+                        $specimen->examinations()->sync($examIds);
+                    }
+
+                    foreach ($examItems as $item) {
+                        if (empty($item['examination_id'])) {
+                            continue;
+                        }
+                        $calcItem = InvoiceCalculationService::calculateItem($item, null, $settingsMap);
+                        $calculatedItems[] = $calcItem;
+
+                        InvoiceSpecimen::create(array_merge($calcItem, [
+                            'invoice_id' => $invoice->id,
+                            'specimen_id' => $specimen->id,
+                            'is_group' => false,
+                            'group_id' => null,
+                            'credit_id' => $creditId,
+                            'is_paid' => $validated['payment_type'] !== 'credit',
+                            'quantity_paid' => $validated['payment_type'] !== 'credit' ? $calcItem['quantity'] : 0,
+                        ]));
+                    }
+                } else {
+                    if ($specimen->specimen_type_examination) {
+                        $specimen->examinations()->sync([$specimen->specimen_type_examination]);
+                    }
+
+                    $legacyItem = [
+                        'examination_id' => $specimen->specimen_type_examination,
+                        'quantity' => $qty,
+                        'amount' => $unitPrice,
+                        'selected_price' => null,
+                        'custom_specimen_price' => $customAmountVal,
+                        'additional_discount_enabled' => false,
+                        'additional_discount' => 0.00,
+                        'age_discount_type' => $validated['age_discount_type'] ?? null,
+                        'age_discount_amount' => (float) ($validated['age_discount_amount'] ?? 0.00),
+                    ];
+                    $calcItem = InvoiceCalculationService::calculateItem($legacyItem, null, $settingsMap);
                     $calculatedItems[] = $calcItem;
 
                     InvoiceSpecimen::create(array_merge($calcItem, [
@@ -598,58 +635,41 @@ class SpecimenController extends Controller
                         'group_id' => null,
                         'credit_id' => $creditId,
                         'is_paid' => $validated['payment_type'] !== 'credit',
-                        'quantity_paid' => $validated['payment_type'] !== 'credit' ? $calcItem['quantity'] : 0,
+                        'quantity_paid' => $validated['payment_type'] !== 'credit' ? $qty : 0,
                     ]));
                 }
-            } else {
-                if ($specimen->specimen_type_examination) {
-                    $specimen->examinations()->sync([$specimen->specimen_type_examination]);
+
+                // Consolidate totals and update Invoice header
+                $insumosTotal = (float) ($insumosTotalVal ?? 0.0);
+                $customExtra = $isCustomAmount ? $customAmountVal : 0.0;
+                $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($calculatedItems, $insumosTotal, $customExtra);
+                $invoice->update($consolidated);
+
+                if (! $isCredit && $caiRange) {
+                    $caiRange->increment('last_used_number');
+                    if ($caiRange->last_used_number >= $caiRange->end_number) {
+                        $caiRange->update(['status' => 'exhausted']);
+                    }
                 }
 
-                $legacyItem = [
-                    'examination_id' => $specimen->specimen_type_examination,
-                    'quantity' => $qty,
-                    'amount' => $unitPrice,
-                    'selected_price' => null,
-                    'custom_specimen_price' => $customAmountVal,
-                    'additional_discount_enabled' => false,
-                    'additional_discount' => 0.00,
-                    'age_discount_type' => $validated['age_discount_type'] ?? null,
-                    'age_discount_amount' => (float) ($validated['age_discount_amount'] ?? 0.00),
-                ];
-                $calcItem = InvoiceCalculationService::calculateItem($legacyItem, null, $settingsMap);
-                $calculatedItems[] = $calcItem;
-
-                InvoiceSpecimen::create(array_merge($calcItem, [
-                    'invoice_id' => $invoice->id,
-                    'specimen_id' => $specimen->id,
-                    'is_group' => false,
-                    'group_id' => null,
-                    'credit_id' => $creditId,
-                    'is_paid' => $validated['payment_type'] !== 'credit',
-                    'quantity_paid' => $validated['payment_type'] !== 'credit' ? $qty : 0,
-                ]));
-            }
-
-            // Consolidate totals and update Invoice header
-            $insumosTotal = (float) ($insumosTotalVal ?? 0.0);
-            $customExtra = $isCustomAmount ? $customAmountVal : 0.0;
-            $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($calculatedItems, $insumosTotal, $customExtra);
-            $invoice->update($consolidated);
-
-            if (! $isCredit && $caiRange) {
-                $caiRange->increment('last_used_number');
-                if ($caiRange->last_used_number >= $caiRange->end_number) {
-                    $caiRange->update(['status' => 'exhausted']);
+                try {
+                    app(InvoicePdfService::class)->generateAndStoreInvoice($invoice);
+                } catch (\Throwable $e) {
+                    Log::warning('Error generating specimen invoice PDF: '.$e->getMessage());
                 }
+            });
+        } catch (\Throwable $e) {
+            if (SpecimenSequenceService::isSequenceCodeUniqueViolation($e)) {
+                $conflictingCode = SpecimenSequenceService::extractConflictingCodeFromException($e)
+                    ?? ($validated['reserved_code'] ?? null);
+
+                throw ValidationException::withMessages([
+                    'reserved_code' => [SpecimenSequenceService::duplicateCodeMessage($conflictingCode)],
+                ]);
             }
 
-            try {
-                app(InvoicePdfService::class)->generateAndStoreInvoice($invoice);
-            } catch (\Throwable $e) {
-                Log::warning('Error generating specimen invoice PDF: '.$e->getMessage());
-            }
-        });
+            throw $e;
+        }
 
         // Enviar notificación de WhatsApp al paciente
         try {
@@ -808,6 +828,8 @@ class SpecimenController extends Controller
             'insumos.*.id' => 'required|exists:products,id',
             'insumos.*.quantity' => 'required|integer|min:1',
             'insumos.*.price' => 'required|numeric|min:0',
+        ], [
+            'reserved_code.unique' => SpecimenSequenceService::duplicateCodeMessage(':input'),
         ]);
 
         $group = $specimen->group ?? ($specimen->group_id ? SpecimenGroup::find($specimen->group_id) : null);
@@ -838,127 +860,139 @@ class SpecimenController extends Controller
 
         $oldPriorityId = $specimen->priority_id;
 
-        DB::transaction(function () use ($specimen, &$validated, $oldPriorityId, $request) {
-            $oldSpecimenType = (int) $specimen->specimen_type;
-            $newSpecimenType = (int) $validated['specimen_type'];
+        try {
+            DB::transaction(function () use ($specimen, &$validated, $oldPriorityId, $request) {
+                $oldSpecimenType = (int) $specimen->specimen_type;
+                $newSpecimenType = (int) $validated['specimen_type'];
 
-            if ($oldSpecimenType !== $newSpecimenType) {
-                $sequenceCode = $validated['reserved_code'] ?? null;
-                if (! $sequenceCode) {
-                    $locationId = $specimen->location_id;
-                    if (! $locationId) {
-                        if ($specimen->invoiceRelation && $specimen->invoiceRelation->caiRange) {
-                            $locationId = $specimen->invoiceRelation->caiRange->location_id;
-                        } else {
-                            $caiRange = CaiRange::where('status', 'active')->first();
-                            $locationId = $caiRange ? $caiRange->location_id : null;
-                        }
-                    }
-
-                    if ($locationId) {
-                        $sequence = Sequence::where('location_id', $locationId)
-                            ->where('specimen_type', $newSpecimenType)
-                            ->where('active', true)
-                            ->lockForUpdate()
-                            ->first();
-
-                        if (! $sequence) {
-                            throw new \Exception('No hay una secuencia de numeración activa configurada para esta sucursal y tipo de muestra.');
-                        }
-
-                        $currentMonth = now()->format('m');
-                        $currentYear = now()->format('Y');
-                        do {
-                            $paddedSeq = str_pad($sequence->current_sequence, $sequence->fill ?? 4, '0', STR_PAD_LEFT);
-                            $paddedMonth = str_pad($currentMonth, 2, '0', STR_PAD_LEFT);
-                            $sequenceCode = $sequence->prefix.$sequence->separator.$paddedSeq.$sequence->separator.$paddedMonth.$sequence->separator.$currentYear;
-
-                            $exists = Specimen::where('sequence_code', $sequenceCode)->exists();
-                            if ($exists) {
-                                $sequence->increment('current_sequence');
+                if ($oldSpecimenType !== $newSpecimenType) {
+                    $sequenceCode = $validated['reserved_code'] ?? null;
+                    if (! $sequenceCode) {
+                        $locationId = $specimen->location_id;
+                        if (! $locationId) {
+                            if ($specimen->invoiceRelation && $specimen->invoiceRelation->caiRange) {
+                                $locationId = $specimen->invoiceRelation->caiRange->location_id;
+                            } else {
+                                $caiRange = CaiRange::where('status', 'active')->first();
+                                $locationId = $caiRange ? $caiRange->location_id : null;
                             }
-                        } while ($exists);
+                        }
 
-                        $sequence->increment('current_sequence');
-                        $validated['location_id'] = $locationId;
+                        if ($locationId) {
+                            $sequence = Sequence::where('location_id', $locationId)
+                                ->where('specimen_type', $newSpecimenType)
+                                ->where('active', true)
+                                ->lockForUpdate()
+                                ->first();
+
+                            if (! $sequence) {
+                                throw new \Exception('No hay una secuencia de numeración activa configurada para esta sucursal y tipo de muestra.');
+                            }
+
+                            $currentMonth = now()->format('m');
+                            $currentYear = now()->format('Y');
+                            do {
+                                $paddedSeq = str_pad($sequence->current_sequence, $sequence->fill ?? 4, '0', STR_PAD_LEFT);
+                                $paddedMonth = str_pad($currentMonth, 2, '0', STR_PAD_LEFT);
+                                $sequenceCode = $sequence->prefix.$sequence->separator.$paddedSeq.$sequence->separator.$paddedMonth.$sequence->separator.$currentYear;
+
+                                $exists = Specimen::where('sequence_code', $sequenceCode)->exists();
+                                if ($exists) {
+                                    $sequence->increment('current_sequence');
+                                }
+                            } while ($exists);
+
+                            $sequence->increment('current_sequence');
+                            $validated['location_id'] = $locationId;
+                        }
+                    }
+
+                    if ($sequenceCode) {
+                        $assignedInBatch = [];
+                        SpecimenSequenceService::assertCodeAvailableOrFail($sequenceCode, $assignedInBatch, 'reserved_code', $specimen->id);
+                        $validated['sequence_code'] = $sequenceCode;
                     }
                 }
 
-                if ($sequenceCode) {
-                    $validated['sequence_code'] = $sequenceCode;
-                }
-            }
+                $oldSpecimenExam = (int) $specimen->specimen_type_examination;
+                $newSpecimenExam = (int) $validated['specimen_type_examination'];
 
-            $oldSpecimenExam = (int) $specimen->specimen_type_examination;
-            $newSpecimenExam = (int) $validated['specimen_type_examination'];
-
-            if ($specimen->report_id && ($oldSpecimenType !== $newSpecimenType || $oldSpecimenExam !== $newSpecimenExam)) {
-                $request->validate([
-                    'template_id' => 'required|exists:specimen_type_templates,id',
-                ]);
-
-                $template = SpecimenTypeTemplate::where('id', $request->template_id)
-                    ->where('specimen_type_id', $newSpecimenType)
-                    ->where('specimen_type_examination_id', $newSpecimenExam)
-                    ->where(function ($query) {
-                        $query->where('user_id', auth()->id())
-                            ->orWhereExists(function ($q) {
-                                $q->select(DB::raw(1))
-                                    ->from('user_templates_permissions')
-                                    ->whereColumn('user_templates_permissions.template_id', 'specimen_type_templates.id')
-                                    ->where('user_templates_permissions.shared_with_id', auth()->id());
-                            });
-                    })
-                    ->first();
-
-                if (! $template) {
-                    throw ValidationException::withMessages([
-                        'template_id' => ['La plantilla seleccionada no es válida o no tienes permisos para usarla.'],
-                    ]);
-                }
-
-                $report = SpecimenReport::find($specimen->report_id);
-                if ($report) {
-                    $report->update([
-                        'macroscopy_html' => $template->macroscopy_html ?? '',
-                        'microscopy_html' => $template->microscopy_html ?? '',
-                        'diagnosis_html' => $template->diagnosis_html ?? '',
-                        'clinical_details_html' => $template->clinical_details_html ?? '',
-                        'comments_notes_html' => $template->comments_notes_html ?? '',
-                        'protocols_html' => $template->protocols_html ?? '',
-                        'legend_html' => $template->legend_html ?? '',
-                        'open_text_html' => $template->open_text_html ?? '',
-                        'open_text_label' => $template->open_text_label ?? 'Texto Libre',
-                        'addendum_html' => $template->addendum_html ?? '',
-                        'sections_order' => $template->sections_order ?? null,
-                        'headings_toggles' => $template->headings_toggles ?? null,
+                if ($specimen->report_id && ($oldSpecimenType !== $newSpecimenType || $oldSpecimenExam !== $newSpecimenExam)) {
+                    $request->validate([
+                        'template_id' => 'required|exists:specimen_type_templates,id',
                     ]);
 
-                    DB::table('specimen_reports')->where('id', $report->id)->update([
-                        'yjs_macroscopy_state' => null,
-                        'yjs_microscopy_state' => null,
-                        'yjs_diagnosis_state' => null,
-                        'yjs_report_date_state' => null,
-                        'yjs_clinical_details_state' => null,
-                        'yjs_comments_notes_state' => null,
-                        'yjs_protocols_state' => null,
-                        'yjs_legend_state' => null,
-                        'yjs_open_text_state' => null,
-                        'yjs_addendum_state' => null,
-                    ]);
-                }
-            }
+                    $template = SpecimenTypeTemplate::where('id', $request->template_id)
+                        ->where('specimen_type_id', $newSpecimenType)
+                        ->where('specimen_type_examination_id', $newSpecimenExam)
+                        ->where(function ($query) {
+                            $query->where('user_id', auth()->id())
+                                ->orWhereExists(function ($q) {
+                                    $q->select(DB::raw(1))
+                                        ->from('user_templates_permissions')
+                                        ->whereColumn('user_templates_permissions.template_id', 'specimen_type_templates.id')
+                                        ->where('user_templates_permissions.shared_with_id', auth()->id());
+                                });
+                        })
+                        ->first();
 
-            if ($request->has('auto_received_at')) {
-                $autoReceivedAt = $request->boolean('auto_received_at');
-                $validated['auto_received_at'] = $autoReceivedAt;
-                if ($autoReceivedAt) {
-                    $autoDate = $specimen->getAutomaticReceivedAt() ?? now();
-                    $validated['received_at'] = $autoDate;
-                    if ($specimen->report_id) {
-                        SpecimenReport::where('id', $specimen->report_id)->update(['report_date' => $autoDate->format('Y-m-d')]);
+                    if (! $template) {
+                        throw ValidationException::withMessages([
+                            'template_id' => ['La plantilla seleccionada no es válida o no tienes permisos para usarla.'],
+                        ]);
                     }
-                } else {
+
+                    $report = SpecimenReport::find($specimen->report_id);
+                    if ($report) {
+                        $report->update([
+                            'macroscopy_html' => $template->macroscopy_html ?? '',
+                            'microscopy_html' => $template->microscopy_html ?? '',
+                            'diagnosis_html' => $template->diagnosis_html ?? '',
+                            'clinical_details_html' => $template->clinical_details_html ?? '',
+                            'comments_notes_html' => $template->comments_notes_html ?? '',
+                            'protocols_html' => $template->protocols_html ?? '',
+                            'legend_html' => $template->legend_html ?? '',
+                            'open_text_html' => $template->open_text_html ?? '',
+                            'open_text_label' => $template->open_text_label ?? 'Texto Libre',
+                            'addendum_html' => $template->addendum_html ?? '',
+                            'sections_order' => $template->sections_order ?? null,
+                            'headings_toggles' => $template->headings_toggles ?? null,
+                        ]);
+
+                        DB::table('specimen_reports')->where('id', $report->id)->update([
+                            'yjs_macroscopy_state' => null,
+                            'yjs_microscopy_state' => null,
+                            'yjs_diagnosis_state' => null,
+                            'yjs_report_date_state' => null,
+                            'yjs_clinical_details_state' => null,
+                            'yjs_comments_notes_state' => null,
+                            'yjs_protocols_state' => null,
+                            'yjs_legend_state' => null,
+                            'yjs_open_text_state' => null,
+                            'yjs_addendum_state' => null,
+                        ]);
+                    }
+                }
+
+                if ($request->has('auto_received_at')) {
+                    $autoReceivedAt = $request->boolean('auto_received_at');
+                    $validated['auto_received_at'] = $autoReceivedAt;
+                    if ($autoReceivedAt) {
+                        $autoDate = $specimen->getAutomaticReceivedAt() ?? now();
+                        $validated['received_at'] = $autoDate;
+                        if ($specimen->report_id) {
+                            SpecimenReport::where('id', $specimen->report_id)->update(['report_date' => $autoDate->format('Y-m-d')]);
+                        }
+                    } else {
+                        if (! empty($validated['received_at'])) {
+                            $dateStr = substr($validated['received_at'], 0, 10);
+                            $validated['received_at'] = $dateStr.' 00:00:00';
+                            if ($specimen->report_id) {
+                                SpecimenReport::where('id', $specimen->report_id)->update(['report_date' => $dateStr]);
+                            }
+                        }
+                    }
+                } elseif ($request->has('received_at')) {
                     if (! empty($validated['received_at'])) {
                         $dateStr = substr($validated['received_at'], 0, 10);
                         $validated['received_at'] = $dateStr.' 00:00:00';
@@ -967,304 +1001,307 @@ class SpecimenController extends Controller
                         }
                     }
                 }
-            } elseif ($request->has('received_at')) {
-                if (! empty($validated['received_at'])) {
-                    $dateStr = substr($validated['received_at'], 0, 10);
-                    $validated['received_at'] = $dateStr.' 00:00:00';
-                    if ($specimen->report_id) {
-                        SpecimenReport::where('id', $specimen->report_id)->update(['report_date' => $dateStr]);
+
+                if (isset($validated['status']) && $validated['status'] !== $specimen->status) {
+                    $isTerminal = in_array($specimen->status, ['finalized', 'delivered', 'cancelled']);
+                    $canEditStatus = $isTerminal
+                        ? ($request->user() && $request->user()->can('specimens.manage_finalized_status'))
+                        : ($request->user() && ($request->user()->can('specimens.manage_status') || $request->user()->can('specimens.manage_finalized_status')));
+
+                    if ($canEditStatus) {
+                        $statusService = app(SpecimenStatusService::class);
+                        $statusService->transition($specimen, $validated['status'], [
+                            'user' => $request->user(),
+                            'cancellation_reason' => $request->input('cancellation_reason') ?? null,
+                        ]);
                     }
                 }
-            }
+                unset($validated['status']);
 
-            if (isset($validated['status']) && $validated['status'] !== $specimen->status) {
-                $isTerminal = in_array($specimen->status, ['finalized', 'delivered', 'cancelled']);
-                $canEditStatus = $isTerminal
-                    ? ($request->user() && $request->user()->can('specimens.manage_finalized_status'))
-                    : ($request->user() && ($request->user()->can('specimens.manage_status') || $request->user()->can('specimens.manage_finalized_status')));
+                $specimen->update($validated);
 
-                if ($canEditStatus) {
-                    $statusService = app(SpecimenStatusService::class);
-                    $statusService->transition($specimen, $validated['status'], [
-                        'user' => $request->user(),
-                        'cancellation_reason' => $request->input('cancellation_reason') ?? null,
-                    ]);
-                }
-            }
-            unset($validated['status']);
-
-            $specimen->update($validated);
-
-            if ($request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
-                $examItems = $request->input('examinations');
-                $examIds = array_filter(array_column($examItems, 'examination_id'));
-                if (count($examIds) > 0) {
-                    $specimen->examinations()->sync($examIds);
-                }
-            } else {
-                if (isset($validated['specimen_type_examination'])) {
-                    $specimen->examinations()->sync([$validated['specimen_type_examination']]);
-                }
-            }
-
-            if ($oldPriorityId != $validated['priority_id']) {
-                PrioritySpecimenOrder::where('specimen_id', $specimen->id)
-                    ->where('priority_id', '!=', $validated['priority_id'])
-                    ->delete();
-
-                $maxOrder = PrioritySpecimenOrder::where('priority_id', $validated['priority_id'])->max('order') ?? 0;
-                PrioritySpecimenOrder::updateOrCreate(
-                    ['priority_id' => $validated['priority_id'], 'specimen_id' => $specimen->id],
-                    ['order' => $maxOrder + 1]
-                );
-            }
-
-            // Payment type logic & Invoice items recalculation
-            $invoice = $specimen->is_group && $specimen->group
-                ? $specimen->group->invoice
-                : $specimen->invoiceRelation;
-
-            if ($invoice && $request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
-                $examItems = $request->input('examinations');
-                InvoiceSpecimen::where('invoice_id', $invoice->id)->where('specimen_id', $specimen->id)->delete();
-
-                $calculatedItems = [];
-                $settingsMap = Setting::all()->pluck('setting_value', 'setting_key')->toArray();
-                $creditId = $invoice->credit_payment_id;
-
-                foreach ($examItems as $item) {
-                    if (empty($item['examination_id'])) {
-                        continue;
+                if ($request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
+                    $examItems = $request->input('examinations');
+                    $examIds = array_filter(array_column($examItems, 'examination_id'));
+                    if (count($examIds) > 0) {
+                        $specimen->examinations()->sync($examIds);
                     }
-                    $calcItem = InvoiceCalculationService::calculateItem($item, null, $settingsMap);
-                    $calculatedItems[] = $calcItem;
-
-                    InvoiceSpecimen::create(array_merge($calcItem, [
-                        'invoice_id' => $invoice->id,
-                        'specimen_id' => $specimen->id,
-                        'is_group' => (bool) $specimen->is_group,
-                        'group_id' => $specimen->is_group ? $specimen->group_id : null,
-                        'credit_id' => $creditId,
-                        'is_paid' => $invoice->payment_type !== 'credit',
-                        'quantity_paid' => $invoice->payment_type !== 'credit' ? $calcItem['quantity'] : 0,
-                    ]));
-                }
-
-                $insumosTotal = 0.00;
-                if (! empty($validated['insumos'])) {
-                    foreach ($validated['insumos'] as $insumo) {
-                        $insumosTotal += (float) $insumo['price'] * (int) $insumo['quantity'];
+                } else {
+                    if (isset($validated['specimen_type_examination'])) {
+                        $specimen->examinations()->sync([$validated['specimen_type_examination']]);
                     }
                 }
 
-                $isCustomAmount = ! empty($request->input('custom_amount_enabled')) && (float) ($request->input('custom_amount') ?? 0) > 0;
-                $customAmountVal = $isCustomAmount ? (float) $request->input('custom_amount') : 0.00;
-                $customAmountReasonVal = $isCustomAmount ? ($request->input('custom_amount_reason') ?? null) : null;
+                if ($oldPriorityId != $validated['priority_id']) {
+                    PrioritySpecimenOrder::where('specimen_id', $specimen->id)
+                        ->where('priority_id', '!=', $validated['priority_id'])
+                        ->delete();
 
-                if ($specimen->is_group && $specimen->group) {
-                    $allGroupInvoiceItems = InvoiceSpecimen::where('invoice_id', $invoice->id)->get()->map(function ($row) {
-                        return [
-                            'quantity' => $row->quantity,
-                            'amount' => (float) $row->amount,
-                            'discount' => (float) $row->discount,
-                            'subtotal' => (float) $row->subtotal,
-                        ];
-                    })->toArray();
+                    $maxOrder = PrioritySpecimenOrder::where('priority_id', $validated['priority_id'])->max('order') ?? 0;
+                    PrioritySpecimenOrder::updateOrCreate(
+                        ['priority_id' => $validated['priority_id'], 'specimen_id' => $specimen->id],
+                        ['order' => $maxOrder + 1]
+                    );
+                }
 
-                    $groupInsumosTotal = 0.00;
-                    foreach ($specimen->group->specimens as $grpSpec) {
-                        foreach ($grpSpec->products as $prod) {
-                            $groupInsumosTotal += (float) ($prod->pivot->price ?? $prod->price) * (int) ($prod->pivot->quantity ?? 1);
+                // Payment type logic & Invoice items recalculation
+                $invoice = $specimen->is_group && $specimen->group
+                    ? $specimen->group->invoice
+                    : $specimen->invoiceRelation;
+
+                if ($invoice && $request->has('examinations') && is_array($request->input('examinations')) && count($request->input('examinations')) > 0) {
+                    $examItems = $request->input('examinations');
+                    InvoiceSpecimen::where('invoice_id', $invoice->id)->where('specimen_id', $specimen->id)->delete();
+
+                    $calculatedItems = [];
+                    $settingsMap = Setting::all()->pluck('setting_value', 'setting_key')->toArray();
+                    $creditId = $invoice->credit_payment_id;
+
+                    foreach ($examItems as $item) {
+                        if (empty($item['examination_id'])) {
+                            continue;
+                        }
+                        $calcItem = InvoiceCalculationService::calculateItem($item, null, $settingsMap);
+                        $calculatedItems[] = $calcItem;
+
+                        InvoiceSpecimen::create(array_merge($calcItem, [
+                            'invoice_id' => $invoice->id,
+                            'specimen_id' => $specimen->id,
+                            'is_group' => (bool) $specimen->is_group,
+                            'group_id' => $specimen->is_group ? $specimen->group_id : null,
+                            'credit_id' => $creditId,
+                            'is_paid' => $invoice->payment_type !== 'credit',
+                            'quantity_paid' => $invoice->payment_type !== 'credit' ? $calcItem['quantity'] : 0,
+                        ]));
+                    }
+
+                    $insumosTotal = 0.00;
+                    if (! empty($validated['insumos'])) {
+                        foreach ($validated['insumos'] as $insumo) {
+                            $insumosTotal += (float) $insumo['price'] * (int) $insumo['quantity'];
                         }
                     }
 
-                    $customAmountVal = (float) ($invoice->custom_amount ?? 0.00);
-                    $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($allGroupInvoiceItems, $groupInsumosTotal, $customAmountVal);
+                    $isCustomAmount = ! empty($request->input('custom_amount_enabled')) && (float) ($request->input('custom_amount') ?? 0) > 0;
+                    $customAmountVal = $isCustomAmount ? (float) $request->input('custom_amount') : 0.00;
+                    $customAmountReasonVal = $isCustomAmount ? ($request->input('custom_amount_reason') ?? null) : null;
 
-                    $invoiceUpdateData = $consolidated;
-                    if ($invoice->payment_type !== 'credit') {
-                        $invoiceUpdateData['total_paid'] = $consolidated['total'];
+                    if ($specimen->is_group && $specimen->group) {
+                        $allGroupInvoiceItems = InvoiceSpecimen::where('invoice_id', $invoice->id)->get()->map(function ($row) {
+                            return [
+                                'quantity' => $row->quantity,
+                                'amount' => (float) $row->amount,
+                                'discount' => (float) $row->discount,
+                                'subtotal' => (float) $row->subtotal,
+                            ];
+                        })->toArray();
+
+                        $groupInsumosTotal = 0.00;
+                        foreach ($specimen->group->specimens as $grpSpec) {
+                            foreach ($grpSpec->products as $prod) {
+                                $groupInsumosTotal += (float) ($prod->pivot->price ?? $prod->price) * (int) ($prod->pivot->quantity ?? 1);
+                            }
+                        }
+
+                        $customAmountVal = (float) ($invoice->custom_amount ?? 0.00);
+                        $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($allGroupInvoiceItems, $groupInsumosTotal, $customAmountVal);
+
+                        $invoiceUpdateData = $consolidated;
+                        if ($invoice->payment_type !== 'credit') {
+                            $invoiceUpdateData['total_paid'] = $consolidated['total'];
+                        }
+                        $invoice->update($invoiceUpdateData);
+                    } else {
+                        $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($calculatedItems, $insumosTotal, $customAmountVal);
+
+                        $invoiceUpdateData = array_merge($consolidated, [
+                            'custom_amount' => $customAmountVal,
+                            'custom_amount_reason' => $customAmountReasonVal,
+                            'age_discount_type' => $request->input('age_discount_type') ?? null,
+                            'age_discount_amount' => (float) ($request->input('age_discount_amount') ?? 0.00),
+                        ]);
+
+                        if ($invoice->payment_type !== 'credit') {
+                            $invoiceUpdateData['total_paid'] = $consolidated['total'];
+                        }
+
+                        $invoice->update($invoiceUpdateData);
                     }
-                    $invoice->update($invoiceUpdateData);
-                } else {
-                    $consolidated = InvoiceCalculationService::calculateConsolidatedTotals($calculatedItems, $insumosTotal, $customAmountVal);
 
-                    $invoiceUpdateData = array_merge($consolidated, [
-                        'custom_amount' => $customAmountVal,
-                        'custom_amount_reason' => $customAmountReasonVal,
-                        'age_discount_type' => $request->input('age_discount_type') ?? null,
-                        'age_discount_amount' => (float) ($request->input('age_discount_amount') ?? 0.00),
+                    if ($invoice->creditRelation) {
+                        $initialPaymentAmount = (float) $invoice->creditRelation->amount_paid;
+                        $invoice->creditRelation->update([
+                            'credit_amount' => $consolidated['total'],
+                            'amount_remaining' => max(0, $consolidated['total'] - $initialPaymentAmount),
+                        ]);
+                    }
+                } elseif ($invoice && $request->has('amount')) {
+                    $amount = (float) $request->input('amount');
+                    $discount = (float) ($request->input('discount') ?? 0.00);
+                    $subtotal = $amount - $discount;
+                    $qty = (int) ($request->input('quantity') ?? 1);
+
+                    $invoice->update([
+                        'quantity' => $qty,
+                        'amount' => $amount,
+                        'discount' => $discount,
+                        'subtotal' => $subtotal,
+                        'exempt_amount' => $subtotal,
+                        'tax_exempt_amount' => 0.00,
+                        'total' => $subtotal,
+                        'total_paid' => $invoice->payment_type !== 'credit' ? $subtotal : $invoice->total_paid,
                     ]);
-
-                    if ($invoice->payment_type !== 'credit') {
-                        $invoiceUpdateData['total_paid'] = $consolidated['total'];
-                    }
-
-                    $invoice->update($invoiceUpdateData);
                 }
 
-                if ($invoice->creditRelation) {
-                    $initialPaymentAmount = (float) $invoice->creditRelation->amount_paid;
-                    $invoice->creditRelation->update([
-                        'credit_amount' => $consolidated['total'],
-                        'amount_remaining' => max(0, $consolidated['total'] - $initialPaymentAmount),
-                    ]);
-                }
-            } elseif ($invoice && $request->has('amount')) {
-                $amount = (float) $request->input('amount');
-                $discount = (float) ($request->input('discount') ?? 0.00);
-                $subtotal = $amount - $discount;
-                $qty = (int) ($request->input('quantity') ?? 1);
+                if ($invoice && $request->filled('payment_type')) {
+                    $newPaymentType = $request->input('payment_type');
+                    $oldPaymentType = $invoice->payment_type;
 
-                $invoice->update([
-                    'quantity' => $qty,
-                    'amount' => $amount,
-                    'discount' => $discount,
-                    'subtotal' => $subtotal,
-                    'exempt_amount' => $subtotal,
-                    'tax_exempt_amount' => 0.00,
-                    'total' => $subtotal,
-                    'total_paid' => $invoice->payment_type !== 'credit' ? $subtotal : $invoice->total_paid,
-                ]);
-            }
+                    if ($newPaymentType !== $oldPaymentType) {
+                        if ($oldPaymentType === 'credit') {
+                            $credit = $invoice->creditRelation;
+                            if ($credit) {
+                                $hasPayments = $credit->invoices()->where('invoice_type', 'credit payment')->exists();
+                                if ($hasPayments) {
+                                    throw ValidationException::withMessages([
+                                        'payment_type' => ['No se puede cambiar el método de pago porque el crédito ya tiene pagos registrados.'],
+                                    ]);
+                                }
+                                $credit->delete();
+                            }
+                        }
+                    }
 
-            if ($invoice && $request->filled('payment_type')) {
-                $newPaymentType = $request->input('payment_type');
-                $oldPaymentType = $invoice->payment_type;
+                    // File upload for proof of payment
+                    $proofOfPaymentPath = $invoice->proof_of_payment;
+                    if ($request->hasFile('proof_of_payment')) {
+                        if ($proofOfPaymentPath && $proofOfPaymentPath !== 'Efectivo' && Storage::disk('public')->exists($proofOfPaymentPath)) {
+                            Storage::disk('public')->delete($proofOfPaymentPath);
+                        }
+                        $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
+                    } elseif ($newPaymentType === 'cash') {
+                        $proofOfPaymentPath = 'Efectivo';
+                    }
 
-                if ($newPaymentType !== $oldPaymentType) {
-                    if ($oldPaymentType === 'credit') {
+                    if ($newPaymentType === 'credit') {
+                        $initialPaymentAmount = $request->boolean('has_initial_payment') ? (float) $request->input('initial_payment_amount') : 0.00;
+
+                        // Create or update credit
                         $credit = $invoice->creditRelation;
                         if ($credit) {
-                            $hasPayments = $credit->invoices()->where('invoice_type', 'credit payment')->exists();
-                            if ($hasPayments) {
-                                throw ValidationException::withMessages([
-                                    'payment_type' => ['No se puede cambiar el método de pago porque el crédito ya tiene pagos registrados.'],
-                                ]);
-                            }
-                            $credit->delete();
+                            $credit->update([
+                                'customer_id' => $validated['customer'],
+                                'credit_amount' => $invoice->total,
+                                'amount_paid' => $initialPaymentAmount,
+                                'amount_remaining' => $invoice->total - $initialPaymentAmount,
+                            ]);
+                        } else {
+                            $credit = Credit::create([
+                                'customer_id' => $validated['customer'],
+                                'credit_amount' => $invoice->total,
+                                'amount_paid' => $initialPaymentAmount,
+                                'amount_remaining' => $invoice->total - $initialPaymentAmount,
+                                'specimen_id' => $specimen->id,
+                                'is_group' => $specimen->is_group,
+                                'group_id' => $specimen->group_id,
+                            ]);
+                        }
+
+                        $invoice->update([
+                            'payment_type' => 'credit',
+                            'credit_payment_id' => $credit->id,
+                            'total_paid' => $initialPaymentAmount,
+                            'proof_of_payment' => $proofOfPaymentPath,
+                            'payment_method_date' => $request->input('payment_method_date'),
+                            'cash_value' => $request->input('initial_payment_type') === 'cash' ? $initialPaymentAmount : null,
+                            'check_number' => $request->input('initial_payment_type') === 'check' ? $request->input('check_number') : null,
+                            'check_value' => $request->input('initial_payment_type') === 'check' ? $initialPaymentAmount : null,
+                            'card_last_4' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_last_4') : null,
+                            'card_value_charged' => $request->input('initial_payment_type') === 'credit card' ? $initialPaymentAmount : null,
+                            'card_expiration' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_expiration') : null,
+                            'card_authorization_code' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_authorization_code') : null,
+                            'transfer_bank_id' => $request->input('initial_payment_type') === 'bank transfer' ? $request->input('transfer_bank_id') : null,
+                            'transfer_value' => $request->input('initial_payment_type') === 'bank transfer' ? $initialPaymentAmount : null,
+                            'transfer_authorization_code' => $request->input('initial_payment_type') === 'bank transfer' ? $request->input('transfer_authorization_code') : null,
+                            'exempt_amount' => $invoice->subtotal,
+                            'tax_exempt_amount' => 0.00,
+                            'taxable_amount_15' => 0.00,
+                            'taxable_amount_18' => 0.00,
+                            'isv_15' => 0.00,
+                            'isv_18' => 0.00,
+                        ]);
+
+                        if ($newPaymentType === 'mixed') {
+                            InvoicePaymentService::syncPayments($invoice, $request->input('payments', []), $request);
+                        } else {
+                            $invoice->payments()->delete();
+                        }
+                    } else {
+                        $invoice->update([
+                            'payment_type' => $newPaymentType,
+                            'credit_payment_id' => null,
+                            'total_paid' => $invoice->total,
+                            'proof_of_payment' => $proofOfPaymentPath,
+                            'payment_method_date' => $request->input('payment_method_date'),
+                            'cash_value' => $newPaymentType === 'cash' ? $invoice->total : null,
+                            'check_number' => $newPaymentType === 'check' ? $request->input('check_number') : null,
+                            'check_value' => $newPaymentType === 'check' ? $invoice->total : null,
+                            'card_last_4' => $newPaymentType === 'credit card' ? $request->input('card_last_4') : null,
+                            'card_value_charged' => $newPaymentType === 'credit card' ? $invoice->total : null,
+                            'card_expiration' => $newPaymentType === 'credit card' ? $request->input('card_expiration') : null,
+                            'card_authorization_code' => $newPaymentType === 'credit card' ? $request->input('card_authorization_code') : null,
+                            'transfer_bank_id' => $newPaymentType === 'bank transfer' ? $request->input('transfer_bank_id') : null,
+                            'transfer_value' => $newPaymentType === 'bank transfer' ? $invoice->total : null,
+                            'transfer_authorization_code' => $newPaymentType === 'bank transfer' ? $request->input('transfer_authorization_code') : null,
+                            'exempt_amount' => $invoice->subtotal,
+                            'tax_exempt_amount' => 0.00,
+                            'taxable_amount_15' => 0.00,
+                            'taxable_amount_18' => 0.00,
+                            'isv_15' => 0.00,
+                            'isv_18' => 0.00,
+                        ]);
+
+                        if ($newPaymentType === 'mixed') {
+                            InvoicePaymentService::syncPayments($invoice, $request->input('payments', []), $request);
+                        } else {
+                            $invoice->payments()->delete();
                         }
                     }
                 }
 
-                // File upload for proof of payment
-                $proofOfPaymentPath = $invoice->proof_of_payment;
-                if ($request->hasFile('proof_of_payment')) {
-                    if ($proofOfPaymentPath && $proofOfPaymentPath !== 'Efectivo' && Storage::disk('public')->exists($proofOfPaymentPath)) {
-                        Storage::disk('public')->delete($proofOfPaymentPath);
+                // Sync invoice customer to match specimen's customer
+                if ($invoice && ! $specimen->is_group && $invoice->customer_id != $validated['customer']) {
+                    $invoice->update(['customer_id' => $validated['customer']]);
+                    if ($invoice->credit_payment_id) {
+                        $credit = Credit::find($invoice->credit_payment_id);
+                        if ($credit) {
+                            $credit->update(['customer_id' => $validated['customer']]);
+                        }
                     }
-                    $proofOfPaymentPath = $this->storeUploadedFile($request->file('proof_of_payment'), 'proofs');
-                } elseif ($newPaymentType === 'cash') {
-                    $proofOfPaymentPath = 'Efectivo';
                 }
 
-                if ($newPaymentType === 'credit') {
-                    $initialPaymentAmount = $request->boolean('has_initial_payment') ? (float) $request->input('initial_payment_amount') : 0.00;
-
-                    // Create or update credit
-                    $credit = $invoice->creditRelation;
-                    if ($credit) {
-                        $credit->update([
-                            'customer_id' => $validated['customer'],
-                            'credit_amount' => $invoice->total,
-                            'amount_paid' => $initialPaymentAmount,
-                            'amount_remaining' => $invoice->total - $initialPaymentAmount,
-                        ]);
-                    } else {
-                        $credit = Credit::create([
-                            'customer_id' => $validated['customer'],
-                            'credit_amount' => $invoice->total,
-                            'amount_paid' => $initialPaymentAmount,
-                            'amount_remaining' => $invoice->total - $initialPaymentAmount,
-                            'specimen_id' => $specimen->id,
-                            'is_group' => $specimen->is_group,
-                            'group_id' => $specimen->group_id,
-                        ]);
-                    }
+                if ($invoice && ! $specimen->is_group) {
+                    $individualCustomerId = ($request->boolean('has_individual_customer') && $request->filled('individual_customer_id'))
+                        ? (int) $request->input('individual_customer_id')
+                        : (int) $validated['customer'];
 
                     $invoice->update([
-                        'payment_type' => 'credit',
-                        'credit_payment_id' => $credit->id,
-                        'total_paid' => $initialPaymentAmount,
-                        'proof_of_payment' => $proofOfPaymentPath,
-                        'payment_method_date' => $request->input('payment_method_date'),
-                        'cash_value' => $request->input('initial_payment_type') === 'cash' ? $initialPaymentAmount : null,
-                        'check_number' => $request->input('initial_payment_type') === 'check' ? $request->input('check_number') : null,
-                        'check_value' => $request->input('initial_payment_type') === 'check' ? $initialPaymentAmount : null,
-                        'card_last_4' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_last_4') : null,
-                        'card_value_charged' => $request->input('initial_payment_type') === 'credit card' ? $initialPaymentAmount : null,
-                        'card_expiration' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_expiration') : null,
-                        'card_authorization_code' => $request->input('initial_payment_type') === 'credit card' ? $request->input('card_authorization_code') : null,
-                        'transfer_bank_id' => $request->input('initial_payment_type') === 'bank transfer' ? $request->input('transfer_bank_id') : null,
-                        'transfer_value' => $request->input('initial_payment_type') === 'bank transfer' ? $initialPaymentAmount : null,
-                        'transfer_authorization_code' => $request->input('initial_payment_type') === 'bank transfer' ? $request->input('transfer_authorization_code') : null,
-                        'exempt_amount' => $invoice->subtotal,
-                        'tax_exempt_amount' => 0.00,
-                        'taxable_amount_15' => 0.00,
-                        'taxable_amount_18' => 0.00,
-                        'isv_15' => 0.00,
-                        'isv_18' => 0.00,
+                        'individual_customer_id' => $individualCustomerId,
                     ]);
-
-                    if ($newPaymentType === 'mixed') {
-                        InvoicePaymentService::syncPayments($invoice, $request->input('payments', []), $request);
-                    } else {
-                        $invoice->payments()->delete();
-                    }
-                } else {
-                    $invoice->update([
-                        'payment_type' => $newPaymentType,
-                        'credit_payment_id' => null,
-                        'total_paid' => $invoice->total,
-                        'proof_of_payment' => $proofOfPaymentPath,
-                        'payment_method_date' => $request->input('payment_method_date'),
-                        'cash_value' => $newPaymentType === 'cash' ? $invoice->total : null,
-                        'check_number' => $newPaymentType === 'check' ? $request->input('check_number') : null,
-                        'check_value' => $newPaymentType === 'check' ? $invoice->total : null,
-                        'card_last_4' => $newPaymentType === 'credit card' ? $request->input('card_last_4') : null,
-                        'card_value_charged' => $newPaymentType === 'credit card' ? $invoice->total : null,
-                        'card_expiration' => $newPaymentType === 'credit card' ? $request->input('card_expiration') : null,
-                        'card_authorization_code' => $newPaymentType === 'credit card' ? $request->input('card_authorization_code') : null,
-                        'transfer_bank_id' => $newPaymentType === 'bank transfer' ? $request->input('transfer_bank_id') : null,
-                        'transfer_value' => $newPaymentType === 'bank transfer' ? $invoice->total : null,
-                        'transfer_authorization_code' => $newPaymentType === 'bank transfer' ? $request->input('transfer_authorization_code') : null,
-                        'exempt_amount' => $invoice->subtotal,
-                        'tax_exempt_amount' => 0.00,
-                        'taxable_amount_15' => 0.00,
-                        'taxable_amount_18' => 0.00,
-                        'isv_15' => 0.00,
-                        'isv_18' => 0.00,
-                    ]);
-
-                    if ($newPaymentType === 'mixed') {
-                        InvoicePaymentService::syncPayments($invoice, $request->input('payments', []), $request);
-                    } else {
-                        $invoice->payments()->delete();
-                    }
                 }
-            }
+            });
+        } catch (\Throwable $e) {
+            if (SpecimenSequenceService::isSequenceCodeUniqueViolation($e)) {
+                $conflictingCode = SpecimenSequenceService::extractConflictingCodeFromException($e)
+                    ?? ($validated['reserved_code'] ?? null);
 
-            // Sync invoice customer to match specimen's customer
-            if ($invoice && ! $specimen->is_group && $invoice->customer_id != $validated['customer']) {
-                $invoice->update(['customer_id' => $validated['customer']]);
-                if ($invoice->credit_payment_id) {
-                    $credit = Credit::find($invoice->credit_payment_id);
-                    if ($credit) {
-                        $credit->update(['customer_id' => $validated['customer']]);
-                    }
-                }
-            }
-
-            if ($invoice && ! $specimen->is_group) {
-                $individualCustomerId = ($request->boolean('has_individual_customer') && $request->filled('individual_customer_id'))
-                    ? (int) $request->input('individual_customer_id')
-                    : (int) $validated['customer'];
-
-                $invoice->update([
-                    'individual_customer_id' => $individualCustomerId,
+                throw ValidationException::withMessages([
+                    'reserved_code' => [SpecimenSequenceService::duplicateCodeMessage($conflictingCode)],
                 ]);
             }
-        });
+
+            throw $e;
+        }
 
         $group = $specimen->group ?? ($specimen->group_id ? SpecimenGroup::find($specimen->group_id) : null);
         $invoice = $group ? $group->invoice : $specimen->invoiceRelation;
@@ -2349,5 +2386,244 @@ class SpecimenController extends Controller
                 ? "Reporte enviado exitosamente a {$emails[0]}."
                 : "Reporte enviado exitosamente a {$count} destinatarios.",
         ]);
+    }
+
+    public function commissionsPreview(Request $request, Specimen $specimen, CommissionService $commissionService): JsonResponse
+    {
+        $user = $request->user();
+        $isAssigned = $specimen->users()->where('user_id', $user->id)->exists()
+            || $specimen->collaborators()->where('user_id', $user->id)->exists();
+
+        if (
+            ! $user->can('specimens.finalize')
+            && ! $user->can('specimens.manage_status')
+            && ! $user->can('specimens.manage_finalized_status')
+            && ! $user->can('user_commission_rules.view')
+            && ! $user->can('user_commission_rules.create')
+            && ! $user->can('user_commission_rules.edit')
+            && ! $user->can('user_commissions.view_all')
+            && ! $user->can('user_commissions.approve')
+            && ! $user->can('payroll.view')
+            && ! $user->can('payroll.manage')
+            && ! $isAssigned
+        ) {
+            abort(403, 'No tienes permiso para ver la configuración de comisiones de esta muestra.');
+        }
+
+        $isPositive = $request->has('is_positive_cytology')
+            ? $request->boolean('is_positive_cytology')
+            : null;
+        $forceRecalculate = $request->boolean('recalculate', false);
+
+        return response()->json(
+            $commissionService->buildApprovalPreview($specimen, $isPositive, $forceRecalculate, $user)
+        );
+    }
+
+    public function approveCommissionsAndFinalize(
+        Request $request,
+        Specimen $specimen,
+        CommissionService $commissionService,
+        SpecimenStatusService $statusService
+    ) {
+        $user = $request->user();
+        $shouldFinalize = $request->boolean('finalize', false);
+        $shouldApproveAll = $request->boolean('approve_all', false);
+        $hasExistingCommissions = $specimen->commissions_configured_at !== null || $specimen->commissions()->exists();
+
+        if ($shouldFinalize && ! $user->can('specimens.finalize')) {
+            abort(403, 'No tienes permiso para finalizar esta muestra.');
+        }
+
+        if ($shouldApproveAll && ! $user->can('user_commissions.approve')) {
+            abort(403, 'No tienes permiso para aprobar las comisiones de esta muestra.');
+        }
+
+        $canCreate = $user->can('user_commission_rules.create') || $user->can('user_commission_rules.edit') || $user->can('payroll.manage');
+        $canEdit = $user->can('user_commission_rules.edit') || $user->can('payroll.manage');
+
+        if ($hasExistingCommissions && ! $canEdit) {
+            abort(403, 'No tienes permiso para editar las comisiones de esta muestra.');
+        }
+
+        if (! $hasExistingCommissions && ! $canCreate) {
+            abort(403, 'No tienes permiso para crear comisiones en esta muestra.');
+        }
+
+        $validated = $request->validate([
+            'paid_base_amount' => 'nullable|numeric|min:0',
+            'invoiced_base_amount' => 'nullable|numeric|min:0',
+            'is_positive_cytology' => 'boolean',
+            'finalize' => 'boolean',
+            'approve_all' => 'boolean',
+            'entries' => 'present|array',
+            'entries.*.id' => 'nullable|integer',
+            'entries.*.user_id' => 'required|exists:users,id',
+            'entries.*.user_commission_rule_id' => 'nullable|exists:user_commission_rules,id',
+            'entries.*.participant_role' => 'required|in:pathologist,collaborator',
+            'entries.*.phase' => 'required|string|max:32',
+            'entries.*.calculation_type' => 'required|in:none,fixed,percentage,mixed',
+            'entries.*.fixed_amount' => 'nullable|numeric|min:0',
+            'entries.*.percentage_value' => 'nullable|numeric|min:0|max:100',
+            'entries.*.split_divisor' => 'nullable|integer|min:1|max:50',
+            'entries.*.is_positive_cytology' => 'nullable|boolean',
+            'entries.*.paid_base_amount' => 'nullable|numeric|min:0',
+            'entries.*.notes' => 'nullable|string|max:500',
+            'entries.*.save_as_rule' => 'nullable|boolean',
+        ], [
+            'entries.*.user_id.required' => 'Seleccione el colaborador o patólogo.',
+            'entries.*.calculation_type.in' => 'Tipo de cálculo inválido.',
+            'entries.*.percentage_value.max' => 'El porcentaje no puede superar el 100%.',
+        ]);
+
+        $canViewAll = $user->can('user_commissions.view_all');
+        if (! $canViewAll) {
+            foreach ($validated['entries'] as $entry) {
+                if ((int) $entry['user_id'] !== (int) $user->id) {
+                    abort(403, 'Solo puedes registrar o modificar tus propias comisiones.');
+                }
+            }
+        }
+
+        $resolvedAmounts = $commissionService->resolveSpecimenAmounts($specimen);
+        $paidBaseAmount = isset($validated['paid_base_amount'])
+            ? (float) $validated['paid_base_amount']
+            : $resolvedAmounts['paid_amount'];
+        $invoicedBaseAmount = isset($validated['invoiced_base_amount'])
+            ? (float) $validated['invoiced_base_amount']
+            : $resolvedAmounts['invoiced_amount'];
+
+        try {
+            $updatedSpecimen = DB::transaction(function () use (
+                $specimen,
+                $validated,
+                $paidBaseAmount,
+                $invoicedBaseAmount,
+                $shouldFinalize,
+                $shouldApproveAll,
+                $canViewAll,
+                $user,
+                $commissionService,
+                $statusService
+            ) {
+                $commissionService->saveForSpecimen(
+                    $specimen,
+                    $validated['entries'],
+                    [
+                        'paid_base_amount' => $paidBaseAmount,
+                        'invoiced_base_amount' => $invoicedBaseAmount,
+                        'is_positive_cytology' => (bool) ($validated['is_positive_cytology'] ?? false),
+                    ],
+                    $user,
+                    approveAll: $shouldApproveAll,
+                    restrictToActor: ! $canViewAll
+                );
+
+                $fresh = $specimen->fresh();
+                if ($shouldFinalize && ! in_array($fresh->status, ['finalized', 'delivered'], true)) {
+                    $fresh = $statusService->transition($fresh, 'finalized', ['user' => $user]);
+                }
+
+                return $fresh;
+            });
+        } catch (ValidationException $e) {
+            if ($request->wantsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $e->getMessage(),
+                    'errors' => $e->errors(),
+                ], 422);
+            }
+
+            return redirect()->back()->withErrors($e->errors());
+        }
+
+        $message = match (true) {
+            $shouldApproveAll && $shouldFinalize => 'Comisiones aprobadas y muestra finalizada con éxito.',
+            $shouldApproveAll => 'Comisiones aprobadas con éxito.',
+            $shouldFinalize => 'Comisiones guardadas y muestra finalizada con éxito.',
+            ! $hasExistingCommissions => 'Comisiones creadas en estado pendiente de aprobación.',
+            default => 'Comisiones actualizadas correctamente.',
+        };
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'specimen' => $updatedSpecimen,
+                'preview' => $commissionService->buildApprovalPreview($updatedSpecimen->fresh(), null, false, $user),
+            ]);
+        }
+
+        return redirect()->back()->with('success', $message);
+    }
+
+    public function approveAllCommissions(
+        Request $request,
+        Specimen $specimen,
+        CommissionService $commissionService
+    ) {
+        $user = $request->user();
+        Gate::authorize('user_commissions.approve');
+
+        $canModifyEntries = $user->can('user_commission_rules.edit')
+            || $user->can('user_commission_rules.create')
+            || $user->can('payroll.manage');
+
+        if ($request->has('entries') && $canModifyEntries) {
+            $validated = $request->validate([
+                'paid_base_amount' => 'nullable|numeric|min:0',
+                'invoiced_base_amount' => 'nullable|numeric|min:0',
+                'is_positive_cytology' => 'boolean',
+                'entries' => 'present|array',
+                'entries.*.id' => 'nullable|integer',
+                'entries.*.user_id' => 'required|exists:users,id',
+                'entries.*.user_commission_rule_id' => 'nullable|exists:user_commission_rules,id',
+                'entries.*.participant_role' => 'required|in:pathologist,collaborator',
+                'entries.*.phase' => 'required|string|max:32',
+                'entries.*.calculation_type' => 'required|in:none,fixed,percentage,mixed',
+                'entries.*.fixed_amount' => 'nullable|numeric|min:0',
+                'entries.*.percentage_value' => 'nullable|numeric|min:0|max:100',
+                'entries.*.split_divisor' => 'nullable|integer|min:1|max:50',
+                'entries.*.is_positive_cytology' => 'nullable|boolean',
+                'entries.*.paid_base_amount' => 'nullable|numeric|min:0',
+                'entries.*.notes' => 'nullable|string|max:500',
+                'entries.*.save_as_rule' => 'nullable|boolean',
+            ]);
+
+            $resolvedAmounts = $commissionService->resolveSpecimenAmounts($specimen);
+
+            $commissionService->saveForSpecimen(
+                $specimen,
+                $validated['entries'],
+                [
+                    'paid_base_amount' => isset($validated['paid_base_amount'])
+                        ? (float) $validated['paid_base_amount']
+                        : $resolvedAmounts['paid_amount'],
+                    'invoiced_base_amount' => isset($validated['invoiced_base_amount'])
+                        ? (float) $validated['invoiced_base_amount']
+                        : $resolvedAmounts['invoiced_amount'],
+                    'is_positive_cytology' => (bool) ($validated['is_positive_cytology'] ?? false),
+                ],
+                $user,
+                approveAll: true
+            );
+        } else {
+            $commissionService->approveAllForSpecimen($specimen, $user);
+        }
+
+        $fresh = $specimen->fresh();
+        $message = 'Todas las comisiones de la muestra fueron aprobadas con éxito.';
+
+        if ($request->wantsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'specimen' => $fresh,
+                'preview' => $commissionService->buildApprovalPreview($fresh, null, false, $user),
+            ]);
+        }
+
+        return redirect()->back()->with('success', $message);
     }
 }

@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -19,8 +20,24 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Laravel\Fortify\TwoFactorAuthenticatable;
 
-#[Fillable(['name', 'email', 'password', 'active', 'role_id', 'user_signature', 'signature_subtext'])]
-#[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
+#[Fillable([
+    'name',
+    'email',
+    'employee_code',
+    'password',
+    'active',
+    'receives_payroll',
+    'commission_exempt',
+    'monthly_salary',
+    'hourly_rate',
+    'bank_id',
+    'bank_account_number',
+    'bank_account_type',
+    'role_id',
+    'user_signature',
+    'signature_subtext',
+])]
+#[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token', 'monthly_salary', 'hourly_rate'])]
 class User extends Authenticatable
 {
     use Auditable;
@@ -48,6 +65,33 @@ class User extends Authenticatable
     public function role()
     {
         return $this->belongsTo(Role::class);
+    }
+
+    public function bank(): BelongsTo
+    {
+        return $this->belongsTo(Bank::class);
+    }
+
+    public function attendanceRecords(): HasMany
+    {
+        return $this->hasMany(AttendanceRecord::class);
+    }
+
+    public function deductions(): HasMany
+    {
+        return $this->hasMany(UserDeduction::class);
+    }
+
+    public function profileDeductions(): HasMany
+    {
+        return $this->hasMany(UserDeduction::class)
+            ->where('is_profile_deduction', true)
+            ->orderBy('id');
+    }
+
+    public function payrollEntries(): HasMany
+    {
+        return $this->hasMany(PayrollEntry::class);
     }
 
     /**
@@ -132,6 +176,11 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'two_factor_confirmed_at' => 'datetime',
+            'active' => 'boolean',
+            'receives_payroll' => 'boolean',
+            'commission_exempt' => 'boolean',
+            'monthly_salary' => 'decimal:2',
+            'hourly_rate' => 'decimal:4',
         ];
     }
 

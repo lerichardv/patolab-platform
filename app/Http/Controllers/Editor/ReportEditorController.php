@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\CaiRange;
 use App\Models\Inventory;
 use App\Models\InventoryMovement;
-use App\Models\InvoiceSpecimen;
 use App\Models\Location;
 use App\Models\Permission;
 use App\Models\Priority;
@@ -21,8 +20,6 @@ use App\Models\SpecimenType;
 use App\Models\SpecimenTypeExamination;
 use App\Models\SpecimenTypeTemplate;
 use App\Models\User;
-use App\Models\UserCommission;
-use App\Models\UserCommissionRule;
 use App\Models\WorkOrderTask;
 use App\Models\WorkOrderType;
 use App\Services\ImageOptimizerService;
@@ -32,6 +29,7 @@ use App\Services\SpecimenStatusService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -738,6 +736,7 @@ class ReportEditorController extends Controller
     public function updateDate(Request $request, Specimen $specimen)
     {
         $this->authorizeSpecimenAccess($specimen);
+        $this->authorizeFinalizedReportEditing($specimen);
 
         $request->validate([
             'report_date' => 'required|date',
@@ -957,6 +956,7 @@ class ReportEditorController extends Controller
     public function save(Request $request, Specimen $specimen)
     {
         $this->authorizeSpecimenAccess($specimen);
+        $this->authorizeFinalizedReportEditing($specimen);
 
         $request->validate([
             'clinical_notes' => 'nullable|string',
@@ -1142,115 +1142,12 @@ class ReportEditorController extends Controller
     }
 
     /**
-     * Calculate and store pathologist commissions when the report is finalized.
-     */
-    protected function calculateCommissions(Specimen $specimen)
-    {
-        // 1. Get all assigned pathologists
-        $assignedUsers = $specimen->users()->withPivot(['macroscopy_access', 'microscopy_access'])->get();
-
-        // 2. Filter pathologists with macroscopy access
-        $macroUsers = $assignedUsers->filter(function ($user) {
-            return (bool) $user->pivot->macroscopy_access;
-        });
-
-        // 3. Filter pathologists with microscopy access
-        $microUsers = $assignedUsers->filter(function ($user) {
-            return (bool) $user->pivot->microscopy_access;
-        });
-
-        // 4. Calculate base amount for the specimen
-        $baseAmount = 0.00;
-        if ($specimen->is_group || ! empty($specimen->group_id)) {
-            $groupSpecimen = InvoiceSpecimen::where('specimen_id', $specimen->id)->first();
-            if ($groupSpecimen) {
-                $baseAmount = (float) $groupSpecimen->total;
-            }
-        } else {
-            $invoice = $specimen->invoiceRelation;
-            if ($invoice) {
-                $baseAmount = (float) $invoice->total;
-            }
-        }
-
-        // 5. Macroscopy commission: for all pathologists with macroscopy access
-        foreach ($macroUsers as $macroUser) {
-            $rule = UserCommissionRule::where('user_id', $macroUser->id)
-                ->where('specimen_type_id', $specimen->specimen_type)
-                ->where('specimen_type_examination_id', $specimen->specimen_type_examination)
-                ->first();
-
-            if ($rule && $rule->macroscopy_commission_enabled) {
-                $commissionAmount = 0.00;
-                if ($rule->macroscopy_calculation_type === 'fixed') {
-                    $commissionAmount = (float) $rule->macroscopy_commission_value;
-                } elseif ($rule->macroscopy_calculation_type === 'percentage') {
-                    $commissionAmount = ($baseAmount * (float) $rule->macroscopy_commission_value) / 100.00;
-                }
-
-                UserCommission::updateOrCreate(
-                    [
-                        'user_id' => $macroUser->id,
-                        'specimen_id' => $specimen->id,
-                        'phase' => 'macroscopy',
-                    ],
-                    [
-                        'user_commission_rule_id' => $rule->id,
-                        'specimen_base_amount' => $baseAmount,
-                        'calculated_comission_amount' => $commissionAmount,
-                        'user_commission_rule_applied' => $rule->toArray(),
-                        'created_by' => auth()->id() ?? $macroUser->id,
-                        'updated_by' => auth()->id(),
-                    ]
-                );
-            }
-        }
-
-        // 6. Microscopy commission: for all pathologists with microscopy access
-        $microCount = $microUsers->count();
-        foreach ($microUsers as $microUser) {
-            $rule = UserCommissionRule::where('user_id', $microUser->id)
-                ->where('specimen_type_id', $specimen->specimen_type)
-                ->where('specimen_type_examination_id', $specimen->specimen_type_examination)
-                ->first();
-
-            if ($rule && $rule->microscopy_commission_enabled) {
-                $commissionAmount = 0.00;
-                if ($rule->microscopy_calculation_type === 'fixed') {
-                    $commissionAmount = (float) $rule->microscopy_commission_value;
-                } elseif ($rule->microscopy_calculation_type === 'percentage') {
-                    $commissionAmount = ($baseAmount * (float) $rule->microscopy_commission_value) / 100.00;
-                }
-
-                if ($microCount > 1) {
-                    $commissionAmount = $commissionAmount / $microCount;
-                }
-
-                UserCommission::updateOrCreate(
-                    [
-                        'user_id' => $microUser->id,
-                        'specimen_id' => $specimen->id,
-                        'phase' => 'microscopy',
-                    ],
-                    [
-                        'user_commission_rule_id' => $rule->id,
-                        'specimen_base_amount' => $baseAmount,
-                        'calculated_comission_amount' => $commissionAmount,
-                        'user_commission_rule_applied' => $rule->toArray(),
-                        'created_by' => auth()->id() ?? $microUser->id,
-                        'updated_by' => auth()->id(),
-                    ]
-                );
-            }
-        }
-    }
-
-    /**
      * Generate a temporary PDF file for report editor preview.
      */
     public function generateTempPdf(Specimen $specimen)
     {
         $this->authorizeSpecimenAccess($specimen);
+        $this->authorizeFinalizedReportEditing($specimen);
 
         [$hasMacroAccess, $hasMicroAccess] = $this->getUserAccess($specimen);
 
@@ -1309,6 +1206,7 @@ class ReportEditorController extends Controller
     public function uploadImage(Request $request, Specimen $specimen)
     {
         $this->authorizeSpecimenAccess($specimen);
+        $this->authorizeFinalizedReportEditing($specimen);
 
         $request->validate([
             'image' => 'required|image|max:10240', // 10 MB max
@@ -1332,6 +1230,7 @@ class ReportEditorController extends Controller
     public function updateProducts(Request $request, Specimen $specimen)
     {
         $this->authorizeSpecimenAccess($specimen);
+        $this->authorizeFinalizedReportEditing($specimen);
 
         $request->validate([
             'insumos' => 'nullable|array',
@@ -1534,11 +1433,41 @@ class ReportEditorController extends Controller
     }
 
     /**
+     * Determine whether the specimen is in a finalized or delivered state.
+     */
+    private function isFinalizedSpecimen(Specimen $specimen): bool
+    {
+        return in_array($specimen->status, ['finalized', 'delivered'], true);
+    }
+
+    /**
+     * Determine whether the current authenticated user has permission to unlock and edit finalized reports.
+     */
+    private function canEditFinalizedReport(): bool
+    {
+        return Gate::allows('report_editor.enable_editing');
+    }
+
+    /**
+     * Authorize editing mutations on a finalized or delivered specimen report.
+     */
+    private function authorizeFinalizedReportEditing(Specimen $specimen): void
+    {
+        if ($this->isFinalizedSpecimen($specimen) && ! $this->canEditFinalizedReport()) {
+            abort(403, 'No tienes permiso para editar un reporte finalizado.');
+        }
+    }
+
+    /**
      * Helper to get user access (macro/micro) either as a pathologist or collaborator.
      */
     private function getUserAccess(Specimen $specimen)
     {
         if (auth()->user()?->role?->slug === 'admin') {
+            return [true, true];
+        }
+
+        if ($this->isFinalizedSpecimen($specimen) && $this->canEditFinalizedReport()) {
             return [true, true];
         }
 
@@ -1564,11 +1493,16 @@ class ReportEditorController extends Controller
     }
 
     /**
-     * Authorize that the current authenticated user is assigned to the specimen (either as a pathologist or collaborator).
+     * Authorize that the current authenticated user is assigned to the specimen (either as a pathologist or collaborator),
+     * or holds the permission to edit finalized reports when the specimen is finalized/delivered.
      */
     private function authorizeSpecimenAccess(Specimen $specimen): void
     {
         if (auth()->user()?->role?->slug === 'admin') {
+            return;
+        }
+
+        if ($this->isFinalizedSpecimen($specimen) && $this->canEditFinalizedReport()) {
             return;
         }
 

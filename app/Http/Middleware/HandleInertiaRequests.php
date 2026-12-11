@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\Permission;
+use App\Services\AttendanceCalculatorService;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -43,6 +44,12 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $request->user('web') ? $request->user('web')->load('role') : null,
                 'permissions' => $request->user('web') ? ($request->user('web')->role ? ($request->user('web')->role->slug === 'admin' ? Permission::pluck('slug')->toArray() : $request->user('web')->role->permissions->pluck('slug')->toArray()) : []) : [],
+                'todayAttendance' => fn () => $request->user('web')
+                    ? app(AttendanceCalculatorService::class)->getTodaySummaryForUser(
+                        $request->user('web')->id,
+                        $request->user('web')->employee_code
+                    )
+                    : null,
                 'customer' => $request->user('customer') ? [
                     'id' => $request->user('customer')->id,
                     'name' => $request->user('customer')->name,

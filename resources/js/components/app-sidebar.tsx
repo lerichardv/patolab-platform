@@ -1,5 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import {
+    Activity,
     Briefcase,
     Contact,
     LayoutGrid,
@@ -22,7 +23,9 @@ import {
     BarChart3,
     Calculator,
     CalendarDays,
+    CalendarOff,
     Building2,
+    Wallet,
 } from 'lucide-react';
 import { index as caiRangesIndex } from '@/actions/App/Http/Controllers/CaiRangeController';
 import { index as creditsIndex } from '@/actions/App/Http/Controllers/CreditController';
@@ -39,6 +42,10 @@ import { index as laboratoriesIndex } from '@/actions/App/Http/Controllers/Labor
 import { index as locationsIndex } from '@/actions/App/Http/Controllers/LocationController';
 import { index as myAssignmentsIndex } from '@/actions/App/Http/Controllers/MyAssignmentController';
 import { index as myWorkOrdersIndex } from '@/actions/App/Http/Controllers/MyWorkOrderController';
+import { index as payrollAttendanceIndex } from '@/actions/App/Http/Controllers/PayrollAttendanceController';
+import { index as payrollSettingsIndex } from '@/actions/App/Http/Controllers/PayrollSettingsController';
+import { index as payrollSummaryIndex } from '@/actions/App/Http/Controllers/PayrollSummaryController';
+import { index as payrollVacationsIndex } from '@/actions/App/Http/Controllers/PayrollVacationController';
 import { index as priceQuotesIndex } from '@/actions/App/Http/Controllers/PriceQuoteController';
 import { index as productsIndex } from '@/actions/App/Http/Controllers/ProductController';
 import { index as referrersIndex } from '@/actions/App/Http/Controllers/ReferrerController';
@@ -50,6 +57,7 @@ import { index as creditGroupReportIndex } from '@/actions/App/Http/Controllers/
 import { index as cuttingsReportIndex } from '@/actions/App/Http/Controllers/Reports/CuttingsReportController';
 import { index as deliveryReportIndex } from '@/actions/App/Http/Controllers/Reports/DeliveryReportController';
 import { index as keywordSearchReportIndex } from '@/actions/App/Http/Controllers/Reports/KeywordSearchReportController';
+import { index as userActivityReportIndex } from '@/actions/App/Http/Controllers/Reports/UserActivityReportController';
 import { index as rolesIndex } from '@/actions/App/Http/Controllers/RoleController';
 import { index as sequencesIndex } from '@/actions/App/Http/Controllers/SequenceController';
 import { index as settingsSystemIndex } from '@/actions/App/Http/Controllers/SettingController';
@@ -63,6 +71,7 @@ import { index as storagesIndex } from '@/actions/App/Http/Controllers/StorageCo
 import { index as userCommissionsIndex } from '@/actions/App/Http/Controllers/UserCommissionController';
 import { index as userCommissionRulesIndex } from '@/actions/App/Http/Controllers/UserCommissionRuleController';
 import { index as usersIndex } from '@/actions/App/Http/Controllers/UserController';
+import { index as payrollLoansIndex } from '@/actions/App/Http/Controllers/UserDeductionController';
 import { index as adminWorkOrdersIndex } from '@/actions/App/Http/Controllers/WorkOrderController';
 import { index as workOrderTasksIndex } from '@/actions/App/Http/Controllers/WorkOrderTaskController';
 import { index as workOrdersIndex } from '@/actions/App/Http/Controllers/WorkOrderTypeController';
@@ -325,7 +334,44 @@ const adminNavItems: NavItem[] = [
                     {
                         title: 'Comisiones Otorgadas',
                         href: userCommissionsIndex(),
-                        permission: 'user_commission_rules.view',
+                        permission: [
+                            'user_commission_rules.view',
+                            'user_commissions.view_all',
+                            'user_commissions.approve',
+                        ],
+                    },
+                ],
+            },
+            {
+                title: 'Planilla',
+                href: '#',
+                icon: Wallet,
+                items: [
+                    {
+                        title: 'Entradas y Salidas',
+                        href: payrollAttendanceIndex(),
+                        permission: 'attendance.view',
+                    },
+                    {
+                        title: 'Vacaciones',
+                        href: payrollVacationsIndex(),
+                        icon: CalendarOff,
+                        permission: 'vacations.view',
+                    },
+                    {
+                        title: 'Planilla y Honorarios',
+                        href: payrollSummaryIndex(),
+                        permission: 'payroll.view',
+                    },
+                    {
+                        title: 'Préstamos y Anticipos',
+                        href: payrollLoansIndex(),
+                        permission: 'payroll.view',
+                    },
+                    {
+                        title: 'Configuración',
+                        href: payrollSettingsIndex(),
+                        permission: 'payroll.settings',
                     },
                 ],
             },
@@ -383,6 +429,12 @@ const adminNavItems: NavItem[] = [
                 href: keywordSearchReportIndex(),
                 icon: FileSearch,
                 permission: 'reports.keywords.view',
+            },
+            {
+                title: 'Actividad por Usuario',
+                href: userActivityReportIndex(),
+                icon: Activity,
+                permission: 'reports.user_activity.view',
             },
         ],
     },

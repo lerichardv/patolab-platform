@@ -22,6 +22,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Crear Usuarios', 'slug' => 'users.create'],
             ['name' => 'Editar Usuarios', 'slug' => 'users.edit'],
             ['name' => 'Eliminar Usuarios', 'slug' => 'users.delete'],
+            ['name' => 'Ver Salarios de Usuarios', 'slug' => 'users.view_salaries'],
 
             /*
             |--------------------------------------------------------------------------
@@ -32,6 +33,8 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Crear Comisiones de Usuarios', 'slug' => 'user_commission_rules.create'],
             ['name' => 'Editar Comisiones de Usuarios', 'slug' => 'user_commission_rules.edit'],
             ['name' => 'Eliminar Comisiones de Usuarios', 'slug' => 'user_commission_rules.delete'],
+            ['name' => 'Ver Comisiones de Todos los Usuarios', 'slug' => 'user_commissions.view_all'],
+            ['name' => 'Aprobar Comisiones Otorgadas', 'slug' => 'user_commissions.approve'],
 
             /*
             |--------------------------------------------------------------------------
@@ -69,6 +72,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Gestionar Estado de Muestras Finalizadas/Entregadas', 'slug' => 'specimens.manage_finalized_status'],
             ['name' => 'Ver Mis Asignaciones', 'slug' => 'my_assignments.view'],
             ['name' => 'Acceder al Editor de Reportes', 'slug' => 'report_editor.view'],
+            ['name' => 'Activar Edición en Reportes Finalizados', 'slug' => 'report_editor.enable_editing'],
             ['name' => 'Gestionar Cortes de Muestras', 'slug' => 'cuttings.manage'],
 
             /*
@@ -84,6 +88,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Ver Reporte de Entrega', 'slug' => 'reports.delivery.view'],
             ['name' => 'Ver Cuadre de Facturación', 'slug' => 'reports.billing_reconciliation.view'],
             ['name' => 'Ver Reporte de Palabras Clave', 'slug' => 'reports.keywords.view'],
+            ['name' => 'Ver Reporte de Actividad por Usuario', 'slug' => 'reports.user_activity.view'],
 
             /*
             |--------------------------------------------------------------------------
@@ -260,6 +265,20 @@ class PermissionsSeeder extends Seeder
             */
             ['name' => 'Ver Balance de Muestras', 'slug' => 'specimens_balance.view'],
             ['name' => 'Gestionar Balance de Muestras', 'slug' => 'specimens_balance.manage'],
+
+            /*
+            |--------------------------------------------------------------------------
+            | Payroll & Attendance
+            |--------------------------------------------------------------------------
+            */
+            ['name' => 'Marcar Entrada y Salida', 'slug' => 'attendance.clock'],
+            ['name' => 'Ver Entradas y Salidas', 'slug' => 'attendance.view'],
+            ['name' => 'Gestionar Entradas, Salidas y Vacaciones', 'slug' => 'attendance.manage'],
+            ['name' => 'Ver Vacaciones de Usuarios', 'slug' => 'vacations.view'],
+            ['name' => 'Ver Planilla y Honorarios', 'slug' => 'payroll.view'],
+            ['name' => 'Gestionar Planilla, Préstamos y Pagos', 'slug' => 'payroll.manage'],
+            ['name' => 'Configurar Horarios y Reglas de Planilla', 'slug' => 'payroll.settings'],
+            ['name' => 'Exportar Planilla', 'slug' => 'payroll.export'],
         ];
 
         foreach ($permissions as $permission) {
