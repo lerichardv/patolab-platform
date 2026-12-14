@@ -30,6 +30,8 @@ import {
     UserPlus,
     ClipboardList,
     FileSpreadsheet,
+    Flag,
+    Languages,
     // Toolbar icons
     Bold,
     Italic,
@@ -72,6 +74,7 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -428,6 +431,58 @@ export default function ReportWorkspace({
     const [autoFinalizationDate, setAutoFinalizationDate] = useState<boolean>(
         report?.auto_finalization_date ?? true,
     );
+    const [prevReportAutoFinalizationDate, setPrevReportAutoFinalizationDate] =
+        useState<boolean | undefined>(report?.auto_finalization_date);
+
+    if (report?.auto_finalization_date !== prevReportAutoFinalizationDate) {
+        setPrevReportAutoFinalizationDate(report?.auto_finalization_date);
+
+        if (typeof report?.auto_finalization_date === 'boolean') {
+            setAutoFinalizationDate(report.auto_finalization_date);
+        }
+    }
+
+    const [englishHeaderFooter, setEnglishHeaderFooter] = useState<boolean>(
+        Boolean(report?.english_header_footer),
+    );
+    const [prevReportEnglishHeaderFooter, setPrevReportEnglishHeaderFooter] =
+        useState<boolean | undefined>(report?.english_header_footer);
+
+    if (report?.english_header_footer !== prevReportEnglishHeaderFooter) {
+        setPrevReportEnglishHeaderFooter(report?.english_header_footer);
+
+        if (typeof report?.english_header_footer === 'boolean') {
+            setEnglishHeaderFooter(report.english_header_footer);
+        }
+    }
+
+    const [addendumShowSignature, setAddendumShowSignature] = useState<boolean>(
+        Boolean(report?.addendum_show_signature),
+    );
+    const [
+        prevReportAddendumShowSignature,
+        setPrevReportAddendumShowSignature,
+    ] = useState<boolean | undefined>(report?.addendum_show_signature);
+
+    if (report?.addendum_show_signature !== prevReportAddendumShowSignature) {
+        setPrevReportAddendumShowSignature(report?.addendum_show_signature);
+
+        if (typeof report?.addendum_show_signature === 'boolean') {
+            setAddendumShowSignature(report.addendum_show_signature);
+        }
+    }
+
+    const [isPositive, setIsPositive] = useState<boolean | null>(
+        report?.is_positive ?? null,
+    );
+    const [prevReportIsPositive, setPrevReportIsPositive] = useState<
+        boolean | null | undefined
+    >(report?.is_positive);
+
+    if (report?.is_positive !== prevReportIsPositive) {
+        setPrevReportIsPositive(report?.is_positive);
+        setIsPositive(report?.is_positive ?? null);
+    }
     const [macroscopyHtml, setMacroscopyHtml] = useState(
         report?.macroscopy_html || '',
     );
@@ -671,6 +726,7 @@ export default function ReportWorkspace({
                 open_text_html: openTextHtml,
                 open_text_label: openTextLabel,
                 addendum_html: addendumHtml,
+                addendum_show_signature: addendumShowSignature,
                 sections_order: sectionsOrder,
                 headings_toggles: headingsToggles,
             },
@@ -695,6 +751,7 @@ export default function ReportWorkspace({
         openTextHtml,
         openTextLabel,
         addendumHtml,
+        addendumShowSignature,
         reportDate,
         sampleCollectionDate,
         finalizationDate,
@@ -783,6 +840,7 @@ export default function ReportWorkspace({
         openTextHtml,
         openTextLabel,
         addendumHtml,
+        addendumShowSignature,
         reportDate,
         sampleCollectionDate,
         finalizationDate,
@@ -1203,6 +1261,8 @@ export default function ReportWorkspace({
             sample_collection_date_na: sampleCollectionDateNa,
             finalization_date: finalizationDate,
             auto_finalization_date: autoFinalizationDate,
+            english_header_footer: englishHeaderFooter,
+            is_positive: isPositive,
             macroscopy_html: macroscopyHtml,
             microscopy_html: microscopyHtml,
             diagnosis_html: diagnosisHtml,
@@ -1213,6 +1273,7 @@ export default function ReportWorkspace({
             open_text_html: openTextHtml,
             open_text_label: cleanOpenTextLabel,
             addendum_html: addendumHtml,
+            addendum_show_signature: addendumShowSignature,
             sections_order: sectionsOrder,
             headings_toggles: headingsToggles,
         }).then(() => {
@@ -2156,6 +2217,47 @@ export default function ReportWorkspace({
             });
     };
 
+    const handleToggleEnglishHeaderFooter = (checked: boolean) => {
+        setEnglishHeaderFooter(checked);
+
+        saveReportEditor(specimen.sequence_code, {
+            english_header_footer: checked,
+        })
+            .then(() => {
+                router.reload({ only: ['specimen', 'report'] });
+            })
+            .catch((err) => {
+                console.error('Failed to persist english_header_footer:', err);
+            });
+    };
+
+    const handleIsPositiveChange = (value: boolean | null) => {
+        setIsPositive(value);
+
+        saveReportEditor(specimen.sequence_code, {
+            is_positive: value,
+        }).catch((err) => {
+            console.error('Failed to persist is_positive:', err);
+        });
+    };
+
+    const handleToggleAddendumShowSignature = (checked: boolean) => {
+        setAddendumShowSignature(checked);
+
+        saveReportEditor(specimen.sequence_code, {
+            addendum_show_signature: checked,
+        })
+            .then(() => {
+                router.reload({ only: ['specimen', 'report'] });
+            })
+            .catch((err) => {
+                console.error(
+                    'Failed to persist addendum_show_signature:',
+                    err,
+                );
+            });
+    };
+
     const {
         handleTransitionState,
         unsignedPathologists,
@@ -2182,6 +2284,7 @@ export default function ReportWorkspace({
         onBeforeSave: saveReportEditorAsync,
         autoFinalizationDate,
         finalizationDate,
+        isFinished,
     });
 
     // Loader for 300ms
@@ -2256,6 +2359,7 @@ export default function ReportWorkspace({
                 reportDate={reportDate}
                 finalizationDate={finalizationDate}
                 customEditorStyles={editorStyles}
+                englishHeaderFooter={englishHeaderFooter}
             />
         );
     };
@@ -2674,7 +2778,58 @@ export default function ReportWorkspace({
                                                         <MoreVertical className="h-4 w-4" />
                                                     </Button>
                                                 </DropdownMenuTrigger>
-                                                <DropdownMenuContent align="end">
+                                                <DropdownMenuContent
+                                                    align="end"
+                                                    className="w-60"
+                                                >
+                                                    <DropdownMenuItem
+                                                        onSelect={(e) =>
+                                                            e.preventDefault()
+                                                        }
+                                                        className="flex cursor-pointer items-center justify-between gap-3"
+                                                        onClick={() => {
+                                                            if (
+                                                                (isFinished &&
+                                                                    !sessionEditingEnabled) ||
+                                                                (!hasMacroAccess &&
+                                                                    !hasMicroAccess)
+                                                            ) {
+                                                                return;
+                                                            }
+
+                                                            handleToggleEnglishHeaderFooter(
+                                                                !englishHeaderFooter,
+                                                            );
+                                                        }}
+                                                    >
+                                                        <div className="flex items-center gap-2">
+                                                            <Languages className="h-4 w-4 text-muted-foreground" />
+                                                            <span className="text-sm">
+                                                                Encabezado y pie
+                                                                en inglés
+                                                            </span>
+                                                        </div>
+                                                        <Switch
+                                                            id="english-header-footer"
+                                                            checked={
+                                                                englishHeaderFooter
+                                                            }
+                                                            disabled={
+                                                                (isFinished &&
+                                                                    !sessionEditingEnabled) ||
+                                                                (!hasMacroAccess &&
+                                                                    !hasMicroAccess)
+                                                            }
+                                                            onCheckedChange={
+                                                                handleToggleEnglishHeaderFooter
+                                                            }
+                                                            onClick={(e) =>
+                                                                e.stopPropagation()
+                                                            }
+                                                            className="scale-75"
+                                                        />
+                                                    </DropdownMenuItem>
+                                                    <DropdownMenuSeparator />
                                                     {canEditSpecimen && (
                                                         <DropdownMenuItem
                                                             onClick={() =>
@@ -2929,6 +3084,25 @@ export default function ReportWorkspace({
                                                             .name
                                                     }
                                                 </strong>
+                                            </p>
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-medium text-muted-foreground">
+                                                    Resultado:
+                                                </span>
+                                                {isPositive === true ? (
+                                                    <strong className="inline-flex items-center gap-1 text-red-600 dark:text-red-400">
+                                                        <Flag className="h-3.5 w-3.5 fill-red-500 text-red-600" />
+                                                        Positivo
+                                                    </strong>
+                                                ) : isPositive === false ? (
+                                                    <strong className="text-emerald-600 dark:text-emerald-400">
+                                                        Negativo
+                                                    </strong>
+                                                ) : (
+                                                    <span className="text-muted-foreground">
+                                                        Sin seleccionar
+                                                    </span>
+                                                )}
                                             </p>
                                         </div>
                                         <div className="space-y-2">
@@ -3757,6 +3931,12 @@ export default function ReportWorkspace({
                                     setAddendumUsers={setAddendumUsers}
                                     addendumDoc={addendumDoc}
                                     addendumProvider={addendumProvider}
+                                    addendumShowSignature={
+                                        addendumShowSignature
+                                    }
+                                    onToggleAddendumShowSignature={
+                                        handleToggleAddendumShowSignature
+                                    }
                                     headingsToggles={headingsToggles}
                                     handleHeadingToggle={handleHeadingToggle}
                                     isAssigned={isAssigned}
@@ -3799,6 +3979,19 @@ export default function ReportWorkspace({
                                     );
 
                                     return;
+                                }
+
+                                if (autoFinalizationDate) {
+                                    setAutoFinalizationDate(false);
+
+                                    saveReportEditor(specimen.sequence_code, {
+                                        auto_finalization_date: false,
+                                    }).catch((err) => {
+                                        console.error(
+                                            'Failed to disable auto_finalization_date:',
+                                            err,
+                                        );
+                                    });
                                 }
 
                                 setSessionEditingEnabled(true);
@@ -3948,6 +4141,8 @@ export default function ReportWorkspace({
                         specimenIdOrCode={specimen.sequence_code}
                         needsCommissionApproval={!isFinished}
                         isAlreadyFinalized={isFinished}
+                        isPositive={isPositive}
+                        onIsPositiveChange={handleIsPositiveChange}
                         onBeforeCommissionStep={() => {
                             const missingSigs =
                                 specimen.users?.filter(

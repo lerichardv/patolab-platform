@@ -19,6 +19,8 @@ export interface SpecimenReport {
     report_date: string;
     finalization_date?: string;
     auto_finalization_date?: boolean;
+    english_header_footer?: boolean;
+    is_positive?: boolean | null;
     macroscopy_html: string | null;
     microscopy_html: string | null;
     diagnosis_html: string | null;
@@ -29,6 +31,8 @@ export interface SpecimenReport {
     open_text_html: string | null;
     open_text_label: string | null;
     addendum_html: string | null;
+    addendum_show_header?: boolean;
+    addendum_show_signature?: boolean;
     macroscopy_finalization_datetime: string | null;
     microscopy_finalization_datetime: string | null;
     report_finalization_datetime: string | null;

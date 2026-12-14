@@ -687,6 +687,34 @@ export class ReportPaginator {
                 lineHeight,
                 maxCharsPerLine,
             );
+
+            if (
+                report?.addendum_show_signature &&
+                signatureHeight > 0 &&
+                addendumPages.length > 0
+            ) {
+                const lastAddendumIdx = addendumPages.length - 1;
+                const lastAddendumHeight = addendumPages[
+                    lastAddendumIdx
+                ].reduce((sum, b) => sum + b.height, 0);
+
+                if (lastAddendumHeight + signatureHeight > pageContentHeight) {
+                    addendumPages.push([
+                        {
+                            id: 'addendum-signature',
+                            type: 'signature',
+                            height: signatureHeight,
+                        },
+                    ]);
+                } else {
+                    addendumPages[lastAddendumIdx].push({
+                        id: 'addendum-signature',
+                        type: 'signature',
+                        height: signatureHeight,
+                    });
+                }
+            }
+
             addendumPages.forEach((aPage) => {
                 computedPages.push(aPage);
             });

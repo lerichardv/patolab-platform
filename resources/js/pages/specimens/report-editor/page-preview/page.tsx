@@ -109,6 +109,7 @@ export interface PageProps {
     reportDate?: string;
     finalizationDate?: string;
     customEditorStyles?: string;
+    englishHeaderFooter?: boolean;
 }
 
 export default function Page({
@@ -120,6 +121,7 @@ export default function Page({
     reportDate = '',
     finalizationDate = '',
     customEditorStyles,
+    englishHeaderFooter = false,
 }: PageProps) {
     return (
         <ShadowRoot
@@ -146,7 +148,11 @@ export default function Page({
             />
 
             {/* Header preview */}
-            <Header specimen={specimen} pageNum={pageNum} />
+            <Header
+                specimen={specimen}
+                pageNum={pageNum}
+                englishHeaderFooter={englishHeaderFooter}
+            />
 
             {/* Page Content */}
             <Body
@@ -155,10 +161,15 @@ export default function Page({
                 sampleCollectionDate={sampleCollectionDate}
                 reportDate={reportDate}
                 finalizationDate={finalizationDate}
+                englishHeaderFooter={englishHeaderFooter}
             />
 
             {/* Footer preview */}
-            <Footer pageNum={pageNum} totalPages={totalPages} />
+            <Footer
+                pageNum={pageNum}
+                totalPages={totalPages}
+                englishHeaderFooter={englishHeaderFooter}
+            />
         </ShadowRoot>
     );
 }

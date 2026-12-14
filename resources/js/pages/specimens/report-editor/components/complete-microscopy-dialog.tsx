@@ -12,6 +12,7 @@ import {
     Check,
     Coins,
     FileText,
+    Flag,
     Loader2,
     Lock,
     Unlock,
@@ -28,6 +29,13 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { useAppearance } from '@/hooks/use-appearance';
 import { cn } from '@/lib/utils';
 
@@ -41,6 +49,8 @@ interface CompleteMicroscopyDialogProps {
     onBeforeCommissionStep?: () => boolean;
     onConfirm: () => void;
     onApproved?: (specimen?: any) => void;
+    isPositive: boolean | null;
+    onIsPositiveChange: (value: boolean | null) => void | Promise<void>;
 }
 
 export const CompleteMicroscopyDialog: React.FC<
@@ -54,6 +64,8 @@ export const CompleteMicroscopyDialog: React.FC<
     isAlreadyFinalized = false,
     onBeforeCommissionStep,
     onConfirm,
+    isPositive,
+    onIsPositiveChange,
 }) => {
     const { appearance } = useAppearance();
     const dialogPreviewContainerRef = useRef<HTMLDivElement>(null);
@@ -358,8 +370,21 @@ export const CompleteMicroscopyDialog: React.FC<
         }
     };
 
+    const isPositiveSelected = isPositive === true || isPositive === false;
+    const isPositiveDropdownValue =
+        isPositive === true
+            ? 'yes'
+            : isPositive === false
+              ? 'no'
+              : 'unselected';
+
     const handleStep1Continue = () => {
-        if (!hasScrolledToEnd || !effectiveCanConfirm || isLoadingPermission) {
+        if (
+            !hasScrolledToEnd ||
+            !effectiveCanConfirm ||
+            isLoadingPermission ||
+            !isPositiveSelected
+        ) {
             return;
         }
 
@@ -383,57 +408,122 @@ export const CompleteMicroscopyDialog: React.FC<
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent
                 onPointerDownOutside={(e) => e.preventDefault()}
-                className="flex h-[90vh] max-h-[95vh] min-h-[90vh] w-[95vw] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl"
+                className="flex h-[96dvh] max-h-[96dvh] min-h-[95dvh] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl"
             >
                 <DialogHeader
                     className={cn(
-                        'flex-none px-6 pt-4',
+                        'flex-none px-6 pt-3',
                         hasCommissionStep
-                            ? 'pb-2'
-                            : 'border-b border-border pb-4',
+                            ? 'pb-1.5'
+                            : 'border-b border-border pb-3',
                     )}
                 >
-                    <div className="space-y-1 pr-8">
-                        <DialogTitle className="flex flex-wrap items-center gap-2 text-lg">
-                            {step === 1 ? (
-                                <>
-                                    <FileText className="h-5 w-5 text-primary" />
-                                    <span>
-                                        {isAlreadyFinalized
-                                            ? '¿Confirmar cambios y bloquear edición del reporte?'
-                                            : '¿Confirmar completado de microscopía y previsualizar reporte?'}
-                                    </span>
-                                </>
-                            ) : (
-                                <>
-                                    <Coins className="h-5 w-5 text-primary" />
-                                    <span>
-                                        Estado de Comisiones y Finalizar Muestra
-                                    </span>
-                                    {sequenceCode && (
-                                        <Badge
-                                            variant="secondary"
-                                            className="ml-1 font-mono text-xs text-primary"
+                    <div className="flex flex-col gap-3 pr-8 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="space-y-1">
+                            <DialogTitle className="flex flex-wrap items-center gap-2 text-lg">
+                                {step === 1 ? (
+                                    <>
+                                        <FileText className="h-5 w-5 text-primary" />
+                                        <span>
+                                            {isAlreadyFinalized
+                                                ? '¿Confirmar cambios y bloquear edición del reporte?'
+                                                : '¿Confirmar completado de microscopía y previsualizar reporte?'}
+                                        </span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Coins className="h-5 w-5 text-primary" />
+                                        <span>
+                                            Estado de Comisiones y Finalizar
+                                            Muestra
+                                        </span>
+                                        {sequenceCode && (
+                                            <Badge
+                                                variant="secondary"
+                                                className="ml-1 font-mono text-xs text-primary"
+                                            >
+                                                {sequenceCode}
+                                            </Badge>
+                                        )}
+                                    </>
+                                )}
+                            </DialogTitle>
+                            <DialogDescription>
+                                {step === 1
+                                    ? isAlreadyFinalized
+                                        ? 'Verifique los cambios en la vista previa del PDF real antes de guardar y bloquear nuevamente la edición.'
+                                        : 'Antes de finalizar, verifique el formato en la vista previa del PDF real.'
+                                    : 'Verifique el estado de aprobación de las comisiones antes de finalizar el reporte. Puede finalizar aunque estén pendientes.'}
+                            </DialogDescription>
+                        </div>
+                        {step === 1 && (
+                            <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
+                                <div className="flex items-center gap-2">
+                                    <Flag
+                                        className={cn(
+                                            'h-3.5 w-3.5 shrink-0',
+                                            isPositive === true
+                                                ? 'fill-red-500 text-red-600'
+                                                : 'text-muted-foreground',
+                                        )}
+                                    />
+                                    <label
+                                        htmlFor="specimen-is-positive-select"
+                                        className="text-xs font-semibold whitespace-nowrap text-foreground"
+                                    >
+                                        ¿Resultado positivo?{' '}
+                                        <span className="text-destructive">
+                                            *
+                                        </span>
+                                    </label>
+                                    <Select
+                                        value={isPositiveDropdownValue}
+                                        onValueChange={(val) => {
+                                            if (val === 'yes') {
+                                                onIsPositiveChange(true);
+                                            } else if (val === 'no') {
+                                                onIsPositiveChange(false);
+                                            } else {
+                                                onIsPositiveChange(null);
+                                            }
+                                        }}
+                                    >
+                                        <SelectTrigger
+                                            id="specimen-is-positive-select"
+                                            className={cn(
+                                                'h-8 w-44 text-xs',
+                                                !isPositiveSelected &&
+                                                    'border-amber-500/70 focus:ring-amber-500/30',
+                                            )}
                                         >
-                                            {sequenceCode}
-                                        </Badge>
-                                    )}
-                                </>
-                            )}
-                        </DialogTitle>
-                        <DialogDescription>
-                            {step === 1
-                                ? isAlreadyFinalized
-                                    ? 'Verifique los cambios en la vista previa del PDF real antes de guardar y bloquear nuevamente la edición.'
-                                    : 'Antes de finalizar, verifique el formato en la vista previa del PDF real.'
-                                : 'Verifique el estado de aprobación de las comisiones antes de finalizar el reporte. Puede finalizar aunque estén pendientes.'}
-                        </DialogDescription>
+                                            <SelectValue placeholder="Sin seleccionar" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="unselected">
+                                                Sin seleccionar
+                                            </SelectItem>
+                                            <SelectItem value="yes">
+                                                Sí (Positivo)
+                                            </SelectItem>
+                                            <SelectItem value="no">
+                                                No (Negativo)
+                                            </SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                {!isPositiveSelected && (
+                                    <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                                        Campo obligatorio para continuar.
+                                    </span>
+                                )}
+                            </div>
+                        )}
                     </div>
                 </DialogHeader>
 
                 {hasCommissionStep && (
-                    <div className="px-6 pt-2">
-                        <div className="mx-auto flex w-full max-w-lg flex-nowrap items-center justify-center gap-2 border-b border-border/40 pb-4 sm:gap-4">
+                    <div className="px-6 pt-1">
+                        <div className="mx-auto flex w-full max-w-lg flex-nowrap items-center justify-center gap-2 border-b border-border/40 pb-2.5 sm:gap-4">
                             {/* Paso 1 */}
                             <button
                                 type="button"
@@ -548,9 +638,9 @@ export const CompleteMicroscopyDialog: React.FC<
                             : 'hidden'
                     }
                 >
-                    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden px-6 py-4">
+                    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden px-6 py-2.5">
                         {/* Progress indicators */}
-                        <div className="mb-2 flex flex-none items-center justify-between px-1 text-xs">
+                        <div className="mb-1.5 flex flex-none items-center justify-between px-1 text-xs">
                             <span className="font-medium text-muted-foreground">
                                 Progreso de lectura del reporte
                             </span>
@@ -565,7 +655,7 @@ export const CompleteMicroscopyDialog: React.FC<
                                 </span>
                             )}
                         </div>
-                        <div className="mb-4 h-1.5 w-full flex-none overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                        <div className="mb-2.5 h-1.5 w-full flex-none overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                             {isPdfLoaded ? (
                                 <div
                                     className="h-full rounded-full bg-fuchsia-600 transition-all duration-200"
@@ -629,7 +719,7 @@ export const CompleteMicroscopyDialog: React.FC<
                         )}
                     </div>
 
-                    <DialogFooter className="flex flex-none flex-col gap-3 border-t border-border bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+                    <DialogFooter className="flex flex-none flex-col gap-3 border-t border-border bg-muted/20 px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="flex items-center gap-2 text-xs">
                             {isLoadingPermission && (
                                 <span className="flex items-center gap-1 text-muted-foreground">
@@ -677,20 +767,23 @@ export const CompleteMicroscopyDialog: React.FC<
                                 disabled={
                                     !hasScrolledToEnd ||
                                     !effectiveCanConfirm ||
-                                    isLoadingPermission
+                                    isLoadingPermission ||
+                                    !isPositiveSelected
                                 }
                                 className={cn(
                                     'cursor-pointer gap-2 transition-all duration-300',
                                     hasScrolledToEnd &&
                                         effectiveCanConfirm &&
-                                        !isLoadingPermission
+                                        !isLoadingPermission &&
+                                        isPositiveSelected
                                         ? 'bg-fuchsia-600 text-white shadow-md shadow-fuchsia-500/25 hover:bg-fuchsia-700 active:scale-[0.98]'
                                         : 'pointer-events-none cursor-not-allowed bg-slate-200 text-slate-400 opacity-50 dark:bg-slate-800 dark:text-slate-500',
                                 )}
                             >
                                 {hasScrolledToEnd &&
                                 effectiveCanConfirm &&
-                                !isLoadingPermission ? (
+                                !isLoadingPermission &&
+                                isPositiveSelected ? (
                                     <>
                                         {hasCommissionStep ? (
                                             <ArrowRight className="h-4 w-4" />

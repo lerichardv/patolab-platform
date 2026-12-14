@@ -122,4 +122,6 @@ export interface AddendumEditorProps extends Omit<
     setAddendumUsers: (users: Array<{ name: string; color: string }>) => void;
     addendumDoc: Y.Doc | null;
     addendumProvider: HocuspocusProvider | null;
+    addendumShowSignature: boolean;
+    onToggleAddendumShowSignature: (checked: boolean) => void;
 }

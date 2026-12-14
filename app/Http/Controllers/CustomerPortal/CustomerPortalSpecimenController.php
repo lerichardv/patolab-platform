@@ -4,7 +4,9 @@ namespace App\Http\Controllers\CustomerPortal;
 
 use App\Http\Controllers\Controller;
 use App\Models\Specimen;
+use App\Models\SpecimenCategory;
 use App\Models\SpecimenTypeState;
+use App\Services\KeywordSearchService;
 use App\Services\ReportPdfService;
 use App\Services\SpecimenStatusService;
 use Illuminate\Http\Request;
@@ -23,6 +25,91 @@ class CustomerPortalSpecimenController extends Controller
     {
         $customer = $request->user('customer');
 
+        $query = $this->buildPortalQuery($request, $customer);
+
+        // Calculate quick summary metrics for the customer's portal
+        $stats = [
+            'total' => (clone $customer->accessibleSpecimens())->where('active', true)->count(),
+            'in_progress' => (clone $customer->accessibleSpecimens())->where('active', true)->whereIn('status', ['received', 'macroscopic_review', 'processing', 'microscopic_review'])->count(),
+            'finalized' => (clone $customer->accessibleSpecimens())->where('active', true)->whereIn('status', ['finalized', 'delivered'])->count(),
+        ];
+
+        $term = trim((string) $request->input('search', ''));
+        $specimens = $query->latest('received_at')
+            ->latest('id')
+            ->paginate(15)
+            ->withQueryString();
+
+        $specimens->through(function (Specimen $specimen) use ($term) {
+            return $this->appendKeywordContext($specimen, $term);
+        });
+
+        $categories = SpecimenCategory::where('active', true)
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        return Inertia::render('customers/customer-portal/index', [
+            'specimens' => $specimens,
+            'filters' => $request->only(['search', 'status', 'category_id', 'date_from', 'date_to']),
+            'stats' => $stats,
+            'categories' => $categories,
+        ]);
+    }
+
+    /**
+     * Stream progressive keyword search matches as NDJSON for the customer portal.
+     */
+    public function stream(Request $request): StreamedResponse
+    {
+        set_time_limit(180);
+
+        $customer = $request->user('customer');
+
+        return response()->stream(function () use ($request, $customer) {
+            if (ob_get_length() > 0) {
+                ob_flush();
+            }
+            flush();
+
+            $term = trim((string) $request->get('search', ''));
+            $query = $this->buildPortalQuery($request, $customer)
+                ->latest('received_at')
+                ->latest('id');
+
+            $totalFound = 0;
+
+            $query->chunk(25, function ($specimens) use (&$totalFound, $term) {
+                foreach ($specimens as $specimen) {
+                    $totalFound++;
+                    $row = $this->appendKeywordContext($specimen, $term)->toArray();
+
+                    echo json_encode([
+                        'type' => 'result',
+                        'data' => $row,
+                    ], JSON_UNESCAPED_UNICODE)."\n";
+
+                    flush();
+                }
+            });
+
+            echo json_encode([
+                'type' => 'done',
+                'total' => $totalFound,
+            ], JSON_UNESCAPED_UNICODE)."\n";
+
+            flush();
+        }, 200, [
+            'Content-Type' => 'application/x-ndjson',
+            'Cache-Control' => 'no-cache, no-transform',
+            'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    /**
+     * Build the filtered customer portal specimens query.
+     */
+    private function buildPortalQuery(Request $request, $customer)
+    {
         $query = $customer->accessibleSpecimens()
             ->where('active', true)
             ->with([
@@ -36,18 +123,51 @@ class CustomerPortalSpecimenController extends Controller
             ]);
 
         if ($request->filled('search')) {
-            $search = trim($request->input('search'));
-            $query->where(function ($q) use ($search) {
-                $q->where('sequence_code', 'like', "%{$search}%")
-                    ->orWhereHas('customerRelation', function ($cq) use ($search) {
-                        $cq->where('name', 'like', "%{$search}%")
-                            ->orWhere('id_number', 'like', "%{$search}%");
-                    });
-            });
+            $terms = KeywordSearchService::parseSearchTerms((string) $request->input('search'));
+
+            foreach ($terms as $term) {
+                $query->where(function ($q) use ($term) {
+                    $q->where('sequence_code', 'like', "%{$term}%")
+                        ->orWhere('anatomic_site', 'like', "%{$term}%")
+                        ->orWhere('diagnosis', 'like', "%{$term}%")
+                        ->orWhere('clinical_notes', 'like', "%{$term}%")
+                        ->orWhereHas('customerRelation', function ($cq) use ($term) {
+                            $cq->where('name', 'like', "%{$term}%")
+                                ->orWhere('id_number', 'like', "%{$term}%");
+                        })
+                        ->orWhereHas('type', function ($tq) use ($term) {
+                            $tq->where('name', 'like', "%{$term}%");
+                        })
+                        ->orWhereHas('specimenExaminations.examination', function ($eq) use ($term) {
+                            $eq->where('name', 'like', "%{$term}%");
+                        })
+                        ->orWhereHas('examination', function ($eq) use ($term) {
+                            $eq->where('name', 'like', "%{$term}%");
+                        })
+                        ->orWhere(function ($finalizedReportQuery) use ($term) {
+                            $finalizedReportQuery->whereIn('status', ['finalized', 'delivered'])
+                                ->whereHas('report', function ($rq) use ($term) {
+                                    $rq->where('microscopy_html', 'like', "%{$term}%")
+                                        ->orWhere('macroscopy_html', 'like', "%{$term}%")
+                                        ->orWhere('diagnosis_html', 'like', "%{$term}%")
+                                        ->orWhere('comments_notes_html', 'like', "%{$term}%")
+                                        ->orWhere('clinical_details_html', 'like', "%{$term}%")
+                                        ->orWhere('addendum_html', 'like', "%{$term}%")
+                                        ->orWhere('protocols_html', 'like', "%{$term}%")
+                                        ->orWhere('legend_html', 'like', "%{$term}%")
+                                        ->orWhere('open_text_html', 'like', "%{$term}%");
+                                });
+                        });
+                });
+            }
         }
 
         if ($request->filled('status') && $request->input('status') !== 'all') {
             $query->where('status', $request->input('status'));
+        }
+
+        if ($request->filled('category_id') && $request->input('category_id') !== 'all') {
+            $query->where('specimen_category', $request->input('category_id'));
         }
 
         if ($request->filled('date_from')) {
@@ -58,23 +178,26 @@ class CustomerPortalSpecimenController extends Controller
             $query->whereDate('received_at', '<=', $request->input('date_to'));
         }
 
-        // Calculate quick summary metrics for the customer's portal
-        $stats = [
-            'total' => (clone $customer->accessibleSpecimens())->where('active', true)->count(),
-            'in_progress' => (clone $customer->accessibleSpecimens())->where('active', true)->whereIn('status', ['received', 'macroscopic_review', 'processing', 'microscopic_review'])->count(),
-            'finalized' => (clone $customer->accessibleSpecimens())->where('active', true)->whereIn('status', ['finalized', 'delivered'])->count(),
-        ];
+        return $query;
+    }
 
-        $specimens = $query->latest('received_at')
-            ->latest('id')
-            ->paginate(15)
-            ->withQueryString();
+    /**
+     * Attach keyword snippet metadata to a specimen for customer portal rendering.
+     */
+    private function appendKeywordContext(Specimen $specimen, string $term): Specimen
+    {
+        $includeReportFields = in_array($specimen->status, ['finalized', 'delivered'], true);
+        [$contextSnippet, $contextSnippetClean, $matchedField] = KeywordSearchService::extractContextSnippet(
+            $specimen,
+            $term,
+            $includeReportFields,
+        );
 
-        return Inertia::render('customers/customer-portal/index', [
-            'specimens' => $specimens,
-            'filters' => $request->only(['search', 'status', 'date_from', 'date_to']),
-            'stats' => $stats,
-        ]);
+        $specimen->setAttribute('keyword_context', $contextSnippet);
+        $specimen->setAttribute('keyword_context_clean', $contextSnippetClean);
+        $specimen->setAttribute('matched_field', $matchedField);
+
+        return $specimen;
     }
 
     /**

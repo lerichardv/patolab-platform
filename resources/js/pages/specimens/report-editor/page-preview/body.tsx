@@ -8,11 +8,16 @@ export function PatientMetadataCard({
     specimen,
     sampleCollectionDate,
     reportDate,
+    englishHeaderFooter = false,
 }: {
     specimen: PreviewSpecimen;
     sampleCollectionDate?: string;
     reportDate?: string;
+    englishHeaderFooter?: boolean;
 }) {
+    const naLabel = englishHeaderFooter ? 'N/A' : 'N/C';
+    const dateLocale = englishHeaderFooter ? 'en-US' : 'es-HN';
+
     return (
         <table
             style={{
@@ -39,32 +44,44 @@ export function PatientMetadataCard({
                         }}
                     >
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Nombre:
+                            {englishHeaderFooter ? 'Name:' : 'Nombre:'}
                         </strong>{' '}
                         {specimen.customer_relation.name}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Edad:
+                            {englishHeaderFooter ? 'Age:' : 'Edad:'}
                         </strong>{' '}
-                        {specimen.customer_relation.age ?? 'N/C'}{' '}
+                        {specimen.customer_relation.age ?? naLabel}{' '}
                         {specimen.customer_relation.age &&
                         specimen.customer_relation.age > 0
                             ? specimen.customer_relation.age_unit === 'days'
                                 ? Number(specimen.customer_relation.age) === 1
-                                    ? 'día'
-                                    : 'días'
+                                    ? englishHeaderFooter
+                                        ? 'day'
+                                        : 'día'
+                                    : englishHeaderFooter
+                                      ? 'days'
+                                      : 'días'
                                 : specimen.customer_relation.age_unit ===
                                     'months'
                                   ? Number(specimen.customer_relation.age) === 1
-                                      ? 'mes'
-                                      : 'meses'
+                                      ? englishHeaderFooter
+                                          ? 'month'
+                                          : 'mes'
+                                      : englishHeaderFooter
+                                        ? 'months'
+                                        : 'meses'
                                   : Number(specimen.customer_relation.age) === 1
-                                    ? 'año'
-                                    : 'años'
+                                    ? englishHeaderFooter
+                                        ? 'year'
+                                        : 'año'
+                                    : englishHeaderFooter
+                                      ? 'years'
+                                      : 'años'
                             : ''}
                         &nbsp;&nbsp;&nbsp;{' '}
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Sexo:
+                            {englishHeaderFooter ? 'Sex:' : 'Sexo:'}
                         </strong>{' '}
                         {['m', 'masculino', 'hombre'].includes(
                             (
@@ -85,15 +102,19 @@ export function PatientMetadataCard({
                                       ).toLowerCase(),
                                   )
                                 ? 'O'
-                                : 'N/C'}
+                                : naLabel}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Remitente:
+                            {englishHeaderFooter
+                                ? 'Referring Physician:'
+                                : 'Remitente:'}
                         </strong>{' '}
                         {specimen.referrer_relation.name}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Hospital/Clínica:
+                            {englishHeaderFooter
+                                ? 'Hospital/Clinic:'
+                                : 'Hospital/Clínica:'}
                         </strong>{' '}
                         {specimen.referrer_relation.notes}
                     </td>
@@ -108,34 +129,42 @@ export function PatientMetadataCard({
                         }}
                     >
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Diagnóstico:
+                            {englishHeaderFooter
+                                ? 'Diagnosis:'
+                                : 'Diagnóstico:'}
                         </strong>{' '}
                         {specimen.diagnosis || ''}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Sitio Anatómico:
+                            {englishHeaderFooter
+                                ? 'Anatomic Site:'
+                                : 'Sitio Anatómico:'}
                         </strong>{' '}
                         {specimen.anatomic_site || 'N/A'}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Fecha de la toma:
+                            {englishHeaderFooter
+                                ? 'Collection Date:'
+                                : 'Fecha de la toma:'}
                         </strong>{' '}
                         {specimen.sample_collection_date_na
-                            ? 'N/C'
+                            ? naLabel
                             : sampleCollectionDate
                               ? new Date(
                                     sampleCollectionDate + 'T00:00:00',
-                                ).toLocaleDateString('es-HN')
-                              : 'N/C'}
+                                ).toLocaleDateString(dateLocale)
+                              : naLabel}
                         <br />
                         <strong style={{ color: '#1e3a8a', fontWeight: 600 }}>
-                            Fecha de Recepción:
+                            {englishHeaderFooter
+                                ? 'Reception Date:'
+                                : 'Fecha de Recepción:'}
                         </strong>{' '}
                         {reportDate
                             ? new Date(
                                   reportDate + 'T00:00:00',
-                              ).toLocaleDateString('es-HN')
-                            : 'N/A'}
+                              ).toLocaleDateString(dateLocale)
+                            : naLabel}
                     </td>
                 </tr>
             </tbody>
@@ -166,10 +195,12 @@ export function SectionHeader({ title }: { title: string }) {
 export function SignatureBlock({
     users,
     finalizationDate,
+    englishHeaderFooter = false,
 }: {
     users?: PreviewUser[];
     reportDate?: string;
     finalizationDate?: string;
+    englishHeaderFooter?: boolean;
 }) {
     if (!users || users.length === 0) {
         return null;
@@ -290,20 +321,30 @@ export function SignatureBlock({
                                     marginTop: '1.32mm',
                                 }}
                             >
-                                FECHA:{' '}
+                                {englishHeaderFooter ? 'DATE:' : 'FECHA:'}{' '}
                                 {finalizationDate
                                     ? new Date(
                                           finalizationDate + 'T00:00:00',
-                                      ).toLocaleDateString('es-HN', {
-                                          day: '2-digit',
-                                          month: '2-digit',
-                                          year: '2-digit',
-                                      })
-                                    : new Date().toLocaleDateString('es-HN', {
-                                          day: '2-digit',
-                                          month: '2-digit',
-                                          year: '2-digit',
-                                      })}
+                                      ).toLocaleDateString(
+                                          englishHeaderFooter
+                                              ? 'en-US'
+                                              : 'es-HN',
+                                          {
+                                              day: '2-digit',
+                                              month: '2-digit',
+                                              year: '2-digit',
+                                          },
+                                      )
+                                    : new Date().toLocaleDateString(
+                                          englishHeaderFooter
+                                              ? 'en-US'
+                                              : 'es-HN',
+                                          {
+                                              day: '2-digit',
+                                              month: '2-digit',
+                                              year: '2-digit',
+                                          },
+                                      )}
                             </div>
                         </div>
                     ))}
@@ -319,6 +360,7 @@ export interface BodyProps {
     sampleCollectionDate?: string;
     reportDate?: string;
     finalizationDate?: string;
+    englishHeaderFooter?: boolean;
 }
 
 export default function Body({
@@ -327,6 +369,7 @@ export default function Body({
     sampleCollectionDate = '',
     reportDate = '',
     finalizationDate = '',
+    englishHeaderFooter = false,
 }: BodyProps) {
     return (
         <div
@@ -348,6 +391,7 @@ export default function Body({
                             specimen={specimen}
                             sampleCollectionDate={sampleCollectionDate}
                             reportDate={reportDate}
+                            englishHeaderFooter={englishHeaderFooter}
                         />
                     );
                 } else if (block.type === 'section-header') {
@@ -358,6 +402,7 @@ export default function Body({
                             users={specimen.users}
                             reportDate={reportDate}
                             finalizationDate={finalizationDate}
+                            englishHeaderFooter={englishHeaderFooter}
                         />
                     );
                 } else if (block.type === 'cuttings-summary') {

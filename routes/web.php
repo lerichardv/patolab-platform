@@ -114,6 +114,7 @@ Route::prefix('portal')->name('customer-portal.')->group(function () {
 
         Route::get('/', [CustomerPortalSpecimenController::class, 'index'])->name('dashboard');
         Route::get('specimens', [CustomerPortalSpecimenController::class, 'index'])->name('specimens.index');
+        Route::get('specimens/stream', [CustomerPortalSpecimenController::class, 'stream'])->name('specimens.stream');
         Route::get('specimens/{specimen_code}', [CustomerPortalSpecimenController::class, 'show'])->name('specimens.show');
         Route::get('specimens/{specimen_code}/report', [CustomerPortalSpecimenController::class, 'downloadReport'])->name('specimens.report');
 

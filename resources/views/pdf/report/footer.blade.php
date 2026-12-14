@@ -1,7 +1,10 @@
+@php
+    $isEnglish = (bool) ($report->english_header_footer ?? $specimen->report?->english_header_footer ?? false);
+@endphp
 <footer class="report-footer">
     <div class="footer-divider"></div>
     <div class="confidentiality-notice">
-        Este reporte contiene información médica confidencial. Consulte a su médico para adecuada interpretación del mismo.
+        {{ $isEnglish ? 'This report contains confidential medical information. Please consult your physician for proper interpretation.' : 'Este reporte contiene información médica confidencial. Consulte a su médico para adecuada interpretación del mismo.' }}
     </div>
     
     <table class="footer-contact-table">
@@ -29,7 +32,7 @@
     
     <div class="page-number-box">
         @if(isset($pageNum) && isset($totalPages))
-            <span>Página {{ $pageNum }} de {{ $totalPages }}</span>
+            <span>{{ $isEnglish ? 'Page' : 'Página' }} {{ $pageNum }} {{ $isEnglish ? 'of' : 'de' }} {{ $totalPages }}</span>
         @else
             <span class="page-num-counter"></span>
         @endif

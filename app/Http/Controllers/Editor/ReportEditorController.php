@@ -967,6 +967,8 @@ class ReportEditorController extends Controller
             'sample_collection_date_na' => 'nullable|boolean',
             'finalization_date' => 'nullable|string',
             'auto_finalization_date' => 'nullable|boolean',
+            'english_header_footer' => 'nullable|boolean',
+            'is_positive' => 'nullable|boolean',
             'macroscopy_html' => 'nullable|string',
             'microscopy_html' => 'nullable|string',
             'diagnosis_html' => 'nullable|string',
@@ -977,6 +979,8 @@ class ReportEditorController extends Controller
             'open_text_html' => 'nullable|string',
             'open_text_label' => 'nullable|string|max:255',
             'addendum_html' => 'nullable|string',
+            'addendum_show_header' => 'nullable|boolean',
+            'addendum_show_signature' => 'nullable|boolean',
             'sections_order' => 'nullable|array',
             'sections_order.*.key' => 'required|string',
             'sections_order.*.order' => 'required|integer',
@@ -1052,6 +1056,24 @@ class ReportEditorController extends Controller
 
         if ($request->has('auto_finalization_date')) {
             $updateData['auto_finalization_date'] = $request->boolean('auto_finalization_date');
+        }
+
+        if ($request->has('english_header_footer')) {
+            $updateData['english_header_footer'] = $request->boolean('english_header_footer');
+        }
+
+        if ($request->has('is_positive')) {
+            $updateData['is_positive'] = is_null($request->input('is_positive'))
+                ? null
+                : $request->boolean('is_positive');
+        }
+
+        if ($request->has('addendum_show_header') && $hasGeneralAccess) {
+            $updateData['addendum_show_header'] = $request->boolean('addendum_show_header');
+        }
+
+        if ($request->has('addendum_show_signature') && $hasGeneralAccess) {
+            $updateData['addendum_show_signature'] = $request->boolean('addendum_show_signature');
         }
 
         $richTextFields = [

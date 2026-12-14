@@ -424,6 +424,29 @@ class ReportPaginator
             }
 
             $addendumPages = self::paginateBlocks($addendumBlocks, $pageContentHeight, $lineHeight, $maxCharsPerLine);
+
+            if (($report->addendum_show_signature ?? false) && $signatureHeight > 0 && ! empty($addendumPages)) {
+                $lastAddendumIdx = count($addendumPages) - 1;
+                $lastAddendumHeight = 0.0;
+                foreach ($addendumPages[$lastAddendumIdx] as $b) {
+                    $lastAddendumHeight += $b['height'];
+                }
+
+                if ($lastAddendumHeight + $signatureHeight > $pageContentHeight) {
+                    $addendumPages[] = [
+                        [
+                            'type' => 'signature',
+                            'height' => $signatureHeight,
+                        ],
+                    ];
+                } else {
+                    $addendumPages[$lastAddendumIdx][] = [
+                        'type' => 'signature',
+                        'height' => $signatureHeight,
+                    ];
+                }
+            }
+
             foreach ($addendumPages as $aPage) {
                 $pages[] = $aPage;
             }

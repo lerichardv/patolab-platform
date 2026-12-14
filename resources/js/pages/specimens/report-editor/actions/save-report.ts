@@ -9,6 +9,10 @@ export interface ReportEditorSavePayload {
     sample_collection_date_na?: boolean;
     finalization_date?: string | null;
     auto_finalization_date?: boolean;
+    english_header_footer?: boolean;
+    is_positive?: boolean | null;
+    addendum_show_header?: boolean;
+    addendum_show_signature?: boolean;
     macroscopy_html?: string;
     microscopy_html?: string;
     diagnosis_html?: string;

@@ -4,9 +4,14 @@ import React from 'react';
 export interface FooterProps {
     pageNum: number;
     totalPages: number;
+    englishHeaderFooter?: boolean;
 }
 
-export default function Footer({ pageNum, totalPages }: FooterProps) {
+export default function Footer({
+    pageNum,
+    totalPages,
+    englishHeaderFooter = false,
+}: FooterProps) {
     return (
         <div
             style={{
@@ -34,8 +39,9 @@ export default function Footer({ pageNum, totalPages }: FooterProps) {
                     marginBottom: '1.59mm',
                 }}
             >
-                Este reporte contiene información médica confidencial. Consulte
-                a su médico para adecuada interpretación del mismo.
+                {englishHeaderFooter
+                    ? 'This report contains confidential medical information. Please consult your physician for proper interpretation.'
+                    : 'Este reporte contiene información médica confidencial. Consulte a su médico para adecuada interpretación del mismo.'}
             </div>
 
             <table
@@ -149,7 +155,9 @@ export default function Footer({ pageNum, totalPages }: FooterProps) {
                     color: '#4b5563',
                 }}
             >
-                Página {pageNum} de {totalPages}
+                {englishHeaderFooter
+                    ? `Page ${pageNum} of ${totalPages}`
+                    : `Página ${pageNum} de ${totalPages}`}
             </div>
         </div>
     );

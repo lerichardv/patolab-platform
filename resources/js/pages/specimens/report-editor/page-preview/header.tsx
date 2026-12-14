@@ -9,9 +9,14 @@ export interface HeaderProps {
         report_validation_qr_code?: string | null;
     };
     pageNum?: number;
+    englishHeaderFooter?: boolean;
 }
 
-export default function Header({ specimen, pageNum }: HeaderProps) {
+export default function Header({
+    specimen,
+    pageNum,
+    englishHeaderFooter = false,
+}: HeaderProps) {
     const qrCodePath =
         specimen.report?.report_validation_qr_code ??
         specimen.report_validation_qr_code;
@@ -63,12 +68,18 @@ export default function Header({ specimen, pageNum }: HeaderProps) {
                             fontWeight: 500,
                         }}
                     >
-                        Escanee para validar la autenticidad del informe
+                        {englishHeaderFooter
+                            ? 'Scan to validate report authenticity'
+                            : 'Escanee para validar la autenticidad del informe'}
                     </span>
                     {qrCodeUrl ? (
                         <img
                             src={qrCodeUrl}
-                            alt="QR de Validación"
+                            alt={
+                                englishHeaderFooter
+                                    ? 'Validation QR'
+                                    : 'QR de Validación'
+                            }
                             style={{
                                 width: '20mm',
                                 height: '20mm',
@@ -152,7 +163,8 @@ export default function Header({ specimen, pageNum }: HeaderProps) {
                             display: 'inline-block',
                         }}
                     >
-                        N° {specimen.sequence_code}
+                        {englishHeaderFooter ? 'No.' : 'N°'}{' '}
+                        {specimen.sequence_code}
                     </div>
                 </div>
             </div>
@@ -164,7 +176,9 @@ export default function Header({ specimen, pageNum }: HeaderProps) {
                     fontStyle: 'italic',
                 }}
             >
-                Calidad diagnóstica a su servicio
+                {englishHeaderFooter
+                    ? 'Diagnostic quality at your service'
+                    : 'Calidad diagnóstica a su servicio'}
             </div>
 
             <div
@@ -180,7 +194,9 @@ export default function Header({ specimen, pageNum }: HeaderProps) {
                     textTransform: 'uppercase',
                 }}
             >
-                INFORME DE ANATOMÍA PATOLÓGICA
+                {englishHeaderFooter
+                    ? 'ANATOMIC PATHOLOGY REPORT'
+                    : 'INFORME DE ANATOMÍA PATOLÓGICA'}
             </div>
             <div
                 style={{

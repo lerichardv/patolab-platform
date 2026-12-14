@@ -20,9 +20,11 @@ export function AddendumEditor({
     setAddendumUsers,
     addendumDoc,
     addendumProvider,
+    addendumShowSignature,
+    onToggleAddendumShowSignature,
     headingsToggles,
     handleHeadingToggle,
-    isAssigned,
+    isAssigned: _isAssigned,
     isFinished,
     sessionEditingEnabled,
     hasMacroAccess,
@@ -44,33 +46,76 @@ export function AddendumEditor({
                         Addendum
                     </h3>
                 </div>
-                <TooltipProvider>
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <div
-                                className="flex items-center gap-1.5"
-                                onClick={(e) => e.stopPropagation()}
-                            >
-                                <Switch
-                                    id="toggle-addendum_html"
-                                    checked={
-                                        headingsToggles['addendum_html'] ?? true
-                                    }
-                                    onCheckedChange={(v) =>
-                                        handleHeadingToggle('addendum_html', v)
-                                    }
-                                    className="scale-75"
-                                    disabled={!isAssigned}
-                                />
-                            </div>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                            {(headingsToggles['addendum_html'] ?? true)
-                                ? 'Ocultar título en PDF'
-                                : 'Mostrar título en PDF'}
-                        </TooltipContent>
-                    </Tooltip>
-                </TooltipProvider>
+                <div className="flex items-center gap-3">
+                    <TooltipProvider>
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <div
+                                    className="flex items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    <label
+                                        htmlFor="toggle-addendum_html"
+                                        className="cursor-pointer text-[11px] font-medium text-muted-foreground select-none"
+                                    >
+                                        Encabezado
+                                    </label>
+                                    <Switch
+                                        id="toggle-addendum_html"
+                                        checked={
+                                            headingsToggles['addendum_html'] ??
+                                            true
+                                        }
+                                        onCheckedChange={(v) =>
+                                            handleHeadingToggle(
+                                                'addendum_html',
+                                                v,
+                                            )
+                                        }
+                                        className="scale-75"
+                                        disabled={!isEditable}
+                                    />
+                                </div>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                                {(headingsToggles['addendum_html'] ?? true)
+                                    ? 'Ocultar encabezado ADDENDUM en PDF'
+                                    : 'Mostrar encabezado ADDENDUM en PDF'}
+                            </TooltipContent>
+                        </Tooltip>
+                    </TooltipProvider>
+                    <TooltipProvider>
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <div
+                                    className="flex items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    <label
+                                        htmlFor="toggle-addendum_show_signature"
+                                        className="cursor-pointer text-[11px] font-medium text-muted-foreground select-none"
+                                    >
+                                        Firma
+                                    </label>
+                                    <Switch
+                                        id="toggle-addendum_show_signature"
+                                        checked={addendumShowSignature}
+                                        onCheckedChange={
+                                            onToggleAddendumShowSignature
+                                        }
+                                        className="scale-75"
+                                        disabled={!isEditable}
+                                    />
+                                </div>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                                {addendumShowSignature
+                                    ? 'Ocultar firma del patólogo después del Addendum'
+                                    : 'Mostrar firma del patólogo después del Addendum'}
+                            </TooltipContent>
+                        </Tooltip>
+                    </TooltipProvider>
+                </div>
             </div>
 
             {isEditable ? (

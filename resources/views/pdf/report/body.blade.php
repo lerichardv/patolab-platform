@@ -628,6 +628,9 @@
 </head>
 <body>
 
+    @php
+        $isEnglishHeaderFooter = (bool) ($report->english_header_footer ?? false);
+    @endphp
     @foreach($pages as $index => $pageBlocks)
         <div class="report-page">
             
@@ -639,25 +642,32 @@
                         <table class="patient-card">
                             <tr>
                                 <td style="width: 50%;">
-                                    <strong>Nombre:</strong> {{ $customer->name ?? 'N/C' }}<br>
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Name:' : 'Nombre:' }}</strong> {{ $customer->name ?? ($isEnglishHeaderFooter ? 'N/A' : 'N/C') }}<br>
                                     @php
                                         $custAge = $customer->age ?? null;
                                         $custAgeUnit = $customer->age_unit ?? 'years';
-                                        $ageUnitLabel = match($custAgeUnit) {
-                                            'days' => ((int)$custAge === 1 ? 'día' : 'días'),
-                                            'months' => ((int)$custAge === 1 ? 'mes' : 'meses'),
-                                            default => ((int)$custAge === 1 ? 'año' : 'años'),
-                                        };
+                                        $ageUnitLabel = $isEnglishHeaderFooter
+                                            ? match($custAgeUnit) {
+                                                'days' => ((int)$custAge === 1 ? 'day' : 'days'),
+                                                'months' => ((int)$custAge === 1 ? 'month' : 'months'),
+                                                default => ((int)$custAge === 1 ? 'year' : 'years'),
+                                            }
+                                            : match($custAgeUnit) {
+                                                'days' => ((int)$custAge === 1 ? 'día' : 'días'),
+                                                'months' => ((int)$custAge === 1 ? 'mes' : 'meses'),
+                                                default => ((int)$custAge === 1 ? 'año' : 'años'),
+                                            };
+                                        $naLabel = $isEnglishHeaderFooter ? 'N/A' : 'N/C';
                                     @endphp
-                                    <strong>Edad:</strong> {{ $custAge ?? 'N/C' }} {{ $custAge && $custAge > 0 ? $ageUnitLabel : '' }} &nbsp;&nbsp;&nbsp; <strong>Sexo:</strong> {{ in_array(strtolower($customer->gender ?? ''), ['m', 'masculino', 'hombre']) ? 'M' : (in_array(strtolower($customer->gender ?? ''), ['f', 'femenino', 'mujer']) ? 'F' : (in_array(strtolower($customer->gender ?? ''), ['o', 'otro']) ? 'O' : 'N/C')) }}<br>
-                                    <strong>Remitente:</strong> {{ $referrer->name ?? 'N/C' }}<br>
-                                    <strong>Hospital/Clínica:</strong> {{ $referrer->notes ?? '' }}
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Age:' : 'Edad:' }}</strong> {{ $custAge ?? $naLabel }} {{ $custAge && $custAge > 0 ? $ageUnitLabel : '' }} &nbsp;&nbsp;&nbsp; <strong>{{ $isEnglishHeaderFooter ? 'Sex:' : 'Sexo:' }}</strong> {{ in_array(strtolower($customer->gender ?? ''), ['m', 'masculino', 'hombre']) ? 'M' : (in_array(strtolower($customer->gender ?? ''), ['f', 'femenino', 'mujer']) ? 'F' : (in_array(strtolower($customer->gender ?? ''), ['o', 'otro']) ? 'O' : $naLabel)) }}<br>
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Referring Physician:' : 'Remitente:' }}</strong> {{ $referrer->name ?? $naLabel }}<br>
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Hospital/Clinic:' : 'Hospital/Clínica:' }}</strong> {{ $referrer->notes ?? '' }}
                                 </td>
                                 <td style="width: 50%; padding-left: 12px;">
-                                    <strong>Diagnóstico:</strong> {{ $specimen->diagnosis ?? '' }}<br>
-                                    <strong>Sitio Anatómico:</strong> {{ $specimen->anatomic_site ?? 'N/A' }}<br>
-									<strong>Fecha de la toma:</strong> {{ $specimen->sample_collection_date_na ? 'N/C' : ($specimen->sample_collection_date ? \Carbon\Carbon::parse($specimen->sample_collection_date)->format('d/m/Y') : 'N/C') }}<br>
-									<strong>Fecha de Recepción:</strong> {{ $report->report_date ? \Carbon\Carbon::parse($report->report_date)->format('d/m/Y') : 'N/C' }}
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Diagnosis:' : 'Diagnóstico:' }}</strong> {{ $specimen->diagnosis ?? '' }}<br>
+                                    <strong>{{ $isEnglishHeaderFooter ? 'Anatomic Site:' : 'Sitio Anatómico:' }}</strong> {{ $specimen->anatomic_site ?? 'N/A' }}<br>
+									<strong>{{ $isEnglishHeaderFooter ? 'Collection Date:' : 'Fecha de la toma:' }}</strong> {{ $specimen->sample_collection_date_na ? $naLabel : ($specimen->sample_collection_date ? \Carbon\Carbon::parse($specimen->sample_collection_date)->format($isEnglishHeaderFooter ? 'm/d/Y' : 'd/m/Y') : $naLabel) }}<br>
+									<strong>{{ $isEnglishHeaderFooter ? 'Reception Date:' : 'Fecha de Recepción:' }}</strong> {{ $report->report_date ? \Carbon\Carbon::parse($report->report_date)->format($isEnglishHeaderFooter ? 'm/d/Y' : 'd/m/Y') : $naLabel }}
                                 </td>
                             </tr>
                         </table>
@@ -702,7 +712,7 @@
                                                 @else
                                                     <div class="pathologist-title" style="font-size: 2.25mm; color: #4b5563; font-weight: 500; text-transform: uppercase;">{{ $pathologist->role ? $pathologist->role->name : 'PATOLOGÍA ONCOLÓGICA' }}</div>
                                                 @endif
-                                                <div class="date-signature" style="font-size: 2.38mm; font-weight: 600; color: #374151; margin-top: 1.32mm;">FECHA: {{ $report->finalization_date ? \Carbon\Carbon::parse($report->finalization_date)->format('d/m/y') : 'N/A' }}</div>
+                                                <div class="date-signature" style="font-size: 2.38mm; font-weight: 600; color: #374151; margin-top: 1.32mm;">{{ $isEnglishHeaderFooter ? 'DATE:' : 'FECHA:' }} {{ $report->finalization_date ? \Carbon\Carbon::parse($report->finalization_date)->format($isEnglishHeaderFooter ? 'm/d/y' : 'd/m/y') : 'N/A' }}</div>
                                             </div>
                                         @endforeach
                                     </div>

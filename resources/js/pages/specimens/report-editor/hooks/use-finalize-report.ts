@@ -11,6 +11,7 @@ export interface UseFinalizeReportOptions {
     onBeforeSave?: () => Promise<void>;
     autoFinalizationDate?: boolean;
     finalizationDate?: string;
+    isFinished?: boolean;
 }
 
 export function useFinalizeReport({
@@ -20,6 +21,7 @@ export function useFinalizeReport({
     onBeforeSave,
     autoFinalizationDate = true,
     finalizationDate = '',
+    isFinished = false,
 }: UseFinalizeReportOptions) {
     const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
     const [showCompleteMicroscopyDialog, setShowCompleteMicroscopyDialog] =
@@ -48,7 +50,7 @@ export function useFinalizeReport({
             }
         }
 
-        if (autoFinalizationDate || !finalizationDate) {
+        if ((!isFinished && autoFinalizationDate) || !finalizationDate) {
             const d = new Date();
             const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
             await onUpdateFinalizationDate(todayStr);
@@ -83,6 +85,7 @@ export function useFinalizeReport({
         onBeforeSave,
         autoFinalizationDate,
         finalizationDate,
+        isFinished,
     ]);
 
     const handleConfirmFinalization = useCallback(() => {
