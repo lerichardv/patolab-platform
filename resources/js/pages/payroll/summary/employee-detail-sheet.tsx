@@ -23,6 +23,7 @@ export interface PayrollRowItem {
     email: string;
     employee_code?: string | null;
     role_name?: string | null;
+    pay_full_biweekly?: boolean;
     biweekly_salary: number;
     hourly_rate: number;
     regular_hours: number;

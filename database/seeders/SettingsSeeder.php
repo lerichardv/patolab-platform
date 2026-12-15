@@ -65,5 +65,13 @@ class SettingsSeeder extends Seeder
                 'description' => 'Minutos de almuerzo por defecto para la jornada laboral normal',
             ]
         );
+
+        Setting::firstOrCreate(
+            ['setting_key' => 'payroll_min_hours_for_overtime'],
+            [
+                'setting_value' => '88',
+                'description' => 'Horas mínimas trabajadas en la quincena para comenzar a contar horas extras',
+            ]
+        );
     }
 }

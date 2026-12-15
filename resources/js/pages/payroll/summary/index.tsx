@@ -8,16 +8,19 @@ import {
     Eye,
     FileSpreadsheet,
     FileText,
+    MoreHorizontal,
     Search,
     SlidersHorizontal,
     Wallet,
     X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import {
     exportMethod as exportExcel,
     exportPdf,
     index as payrollSummaryIndex,
+    updatePayMode,
 } from '@/actions/App/Http/Controllers/PayrollSummaryController';
 import { index as payrollLoansIndex } from '@/actions/App/Http/Controllers/UserDeductionController';
 import AsyncCustomerCombobox from '@/components/async-customer-combobox';
@@ -29,6 +32,7 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
@@ -40,6 +44,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import {
     Table,
     TableBody,
@@ -213,6 +218,32 @@ export default function PayrollSummaryIndex({
         ],
         [users],
     );
+
+    const [togglingPayModeUserId, setTogglingPayModeUserId] = useState<
+        number | null
+    >(null);
+
+    const handleTogglePayMode = (row: PayrollRowItem, checked: boolean) => {
+        setTogglingPayModeUserId(row.user_id);
+        router.patch(
+            updatePayMode(row.user_id).url,
+            { pay_full_biweekly: checked },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    toast.success(
+                        checked
+                            ? `Quincena completa activada para ${row.name}`
+                            : `Pago por horas trabajadas activado para ${row.name}`,
+                    );
+                },
+                onError: () => {
+                    toast.error('No se pudo actualizar el modo de pago.');
+                },
+                onFinish: () => setTogglingPayModeUserId(null),
+            },
+        );
+    };
 
     const applyQuincena = (half: 1 | 2) => {
         const ref = filters.date_from
@@ -710,9 +741,9 @@ export default function PayrollSummaryIndex({
                                             </TableHead>
                                             <TableHead
                                                 rowSpan={2}
-                                                className="text-right"
+                                                className="z-10 w-[88px] min-w-[88px] border-l border-border bg-card text-right md:sticky md:right-0"
                                             >
-                                                Detalle
+                                                Acciones
                                             </TableHead>
                                         </TableRow>
                                         <TableRow className="bg-muted/40">
@@ -897,10 +928,21 @@ export default function PayrollSummaryIndex({
                                                             )}
                                                         </TableCell>
                                                         <TableCell className="text-right font-mono text-xs whitespace-nowrap">
-                                                            {formatMoney(
-                                                                row.biweekly_salary,
-                                                                true,
-                                                            )}
+                                                            <div className="flex flex-col items-end">
+                                                                <span>
+                                                                    {formatMoney(
+                                                                        row.biweekly_salary,
+                                                                        true,
+                                                                    )}
+                                                                </span>
+                                                                {row.pay_full_biweekly ===
+                                                                    false && (
+                                                                    <span className="font-sans text-[10px] text-muted-foreground">
+                                                                        Por
+                                                                        horas
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         </TableCell>
                                                         <TableCell className="text-right font-mono text-xs whitespace-nowrap">
                                                             <div className="flex flex-col items-end">
@@ -1041,39 +1083,12 @@ export default function PayrollSummaryIndex({
                                                             )}
                                                         </TableCell>
                                                         <TableCell
-                                                            className="text-right"
+                                                            className="z-10 w-[88px] min-w-[88px] border-l border-border bg-card text-right transition-colors group-hover:bg-muted md:sticky md:right-0"
                                                             onClick={(e) =>
                                                                 e.stopPropagation()
                                                             }
                                                         >
                                                             <div className="flex items-center justify-end gap-1">
-                                                                {(row.commissions_count >
-                                                                    0 ||
-                                                                    row.commissions_amount >
-                                                                        0) && (
-                                                                    <Button
-                                                                        variant="outline"
-                                                                        size="sm"
-                                                                        className="h-8 gap-1 px-2 text-xs"
-                                                                        onClick={() => {
-                                                                            setDetailTab(
-                                                                                'commissions',
-                                                                            );
-                                                                            setDetailRow(
-                                                                                row,
-                                                                            );
-                                                                        }}
-                                                                        title="Ver detalle de comisiones"
-                                                                    >
-                                                                        <Coins className="h-3.5 w-3.5 text-primary" />
-                                                                        Comisiones
-                                                                        (
-                                                                        {
-                                                                            row.commissions_count
-                                                                        }
-                                                                        )
-                                                                    </Button>
-                                                                )}
                                                                 <Button
                                                                     variant="ghost"
                                                                     size="icon"
@@ -1090,6 +1105,91 @@ export default function PayrollSummaryIndex({
                                                                 >
                                                                     <Eye className="h-4 w-4" />
                                                                 </Button>
+                                                                <DropdownMenu>
+                                                                    <DropdownMenuTrigger
+                                                                        asChild
+                                                                    >
+                                                                        <Button
+                                                                            variant="ghost"
+                                                                            size="icon"
+                                                                            className="h-8 w-8"
+                                                                            title="Acciones"
+                                                                        >
+                                                                            <MoreHorizontal className="h-4 w-4" />
+                                                                        </Button>
+                                                                    </DropdownMenuTrigger>
+                                                                    <DropdownMenuContent
+                                                                        align="end"
+                                                                        className="w-60"
+                                                                    >
+                                                                        {(row.commissions_count >
+                                                                            0 ||
+                                                                            row.commissions_amount >
+                                                                                0) && (
+                                                                            <>
+                                                                                <DropdownMenuItem
+                                                                                    onClick={() => {
+                                                                                        setDetailTab(
+                                                                                            'commissions',
+                                                                                        );
+                                                                                        setDetailRow(
+                                                                                            row,
+                                                                                        );
+                                                                                    }}
+                                                                                >
+                                                                                    <Coins className="mr-2 h-4 w-4 text-primary" />
+                                                                                    Comisiones
+                                                                                    (
+                                                                                    {
+                                                                                        row.commissions_count
+                                                                                    }
+
+                                                                                    )
+                                                                                </DropdownMenuItem>
+                                                                                <DropdownMenuSeparator />
+                                                                            </>
+                                                                        )}
+                                                                        <div
+                                                                            className="flex items-center justify-between gap-3 px-2 py-2"
+                                                                            onClick={(
+                                                                                e,
+                                                                            ) =>
+                                                                                e.stopPropagation()
+                                                                            }
+                                                                        >
+                                                                            <div className="flex flex-col">
+                                                                                <span className="text-sm font-medium text-foreground">
+                                                                                    Quincena
+                                                                                    completa
+                                                                                </span>
+                                                                                <span className="text-xs text-muted-foreground">
+                                                                                    {row.pay_full_biweekly !==
+                                                                                    false
+                                                                                        ? 'Paga sueldo quincenal fijo'
+                                                                                        : 'Solo horas trabajadas'}
+                                                                                </span>
+                                                                            </div>
+                                                                            <Switch
+                                                                                checked={
+                                                                                    row.pay_full_biweekly !==
+                                                                                    false
+                                                                                }
+                                                                                disabled={
+                                                                                    togglingPayModeUserId ===
+                                                                                    row.user_id
+                                                                                }
+                                                                                onCheckedChange={(
+                                                                                    checked,
+                                                                                ) =>
+                                                                                    handleTogglePayMode(
+                                                                                        row,
+                                                                                        checked,
+                                                                                    )
+                                                                                }
+                                                                            />
+                                                                        </div>
+                                                                    </DropdownMenuContent>
+                                                                </DropdownMenu>
                                                             </div>
                                                         </TableCell>
                                                     </TableRow>
@@ -1225,7 +1325,8 @@ export default function PayrollSummaryIndex({
                                                         summary.totals.net_pay,
                                                     )}
                                                 </TableCell>
-                                                <TableCell colSpan={2} />
+                                                <TableCell />
+                                                <TableCell className="z-10 w-[88px] min-w-[88px] border-l border-border bg-muted/60 md:sticky md:right-0" />
                                             </TableRow>
                                         </TableFooter>
                                     )}

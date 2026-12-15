@@ -348,6 +348,11 @@ const adminNavItems: NavItem[] = [
                 icon: Wallet,
                 items: [
                     {
+                        title: 'Planilla y Honorarios',
+                        href: payrollSummaryIndex(),
+                        permission: 'payroll.view',
+                    },
+                    {
                         title: 'Entradas y Salidas',
                         href: payrollAttendanceIndex(),
                         permission: 'attendance.view',
@@ -357,11 +362,6 @@ const adminNavItems: NavItem[] = [
                         href: payrollVacationsIndex(),
                         icon: CalendarOff,
                         permission: 'vacations.view',
-                    },
-                    {
-                        title: 'Planilla y Honorarios',
-                        href: payrollSummaryIndex(),
-                        permission: 'payroll.view',
                     },
                     {
                         title: 'Préstamos y Anticipos',

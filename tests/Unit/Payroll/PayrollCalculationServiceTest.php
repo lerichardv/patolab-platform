@@ -17,6 +17,7 @@ use App\Models\UserCommissionRule;
 use App\Models\UserDeduction;
 use App\Services\PayrollCalculationService;
 use Database\Seeders\PayrollSeeder;
+use Database\Seeders\SettingsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 uses(RefreshDatabase::class);
@@ -32,6 +33,13 @@ test('calculates fixed biweekly salary, configurable hourly divisor, admin deduc
         [
             'setting_value' => '240',
             'description' => 'Divisor mensual de horas',
+        ]
+    );
+    Setting::updateOrCreate(
+        ['setting_key' => 'payroll_min_hours_for_overtime'],
+        [
+            'setting_value' => '0',
+            'description' => 'Sin mínimo de horas para este escenario',
         ]
     );
 
@@ -302,4 +310,101 @@ test('calculates percentage deductions dynamically from biweekly salary and upda
     expect($updatedRow['biweekly_salary'])->toBe(15000.0)
         ->and($updatedRow['rap_deduction'])->toBe(450.0)
         ->and($updatedRow['net_pay'])->toBe(13954.84);
+});
+
+test('enforces configurable minimum hours threshold (default 88) before counting overtime', function () {
+    // Default when setting is not present must be 88
+    expect($this->service->getMinHoursForOvertime())->toBe(88.0);
+
+    // Seeder must also seed 88
+    $this->seed(SettingsSeeder::class);
+    expect(Setting::where('setting_key', 'payroll_min_hours_for_overtime')->value('setting_value'))->toBe('88')
+        ->and($this->service->getMinHoursForOvertime())->toBe(88.0);
+
+    $user = User::factory()->create([
+        'receives_payroll' => true,
+        'monthly_salary' => 24000.00, // hourly = 100.00
+        'active' => true,
+    ]);
+
+    // 80 regular + 4 ot25 + 2 ot50 = 86 total (<= 88): zero overtime counted
+    AttendanceRecord::create([
+        'user_id' => $user->id,
+        'work_date' => '2026-10-05',
+        'entry_type' => 'work',
+        'regular_hours' => 80.0,
+        'overtime_25_hours' => 4.0,
+        'overtime_50_hours' => 2.0,
+    ]);
+
+    $underThreshold = $this->service->calculateSummary('2026-10-01', '2026-10-15', ['user_id' => $user->id]);
+    expect($underThreshold['rows'][0]['overtime_25_hours'])->toBe(0.0)
+        ->and($underThreshold['rows'][0]['overtime_50_hours'])->toBe(0.0)
+        ->and($underThreshold['rows'][0]['total_overtime_hours'])->toBe(0.0)
+        ->and($underThreshold['rows'][0]['overtime_amount'])->toBe(0.0);
+
+    // Add 5 regular hours -> 85 regular + 4 ot25 + 2 ot50 = 91 total: deficit is 3h,
+    // absorbed from ot25 first -> 1h ot25 + 2h ot50 = 3h total overtime
+    AttendanceRecord::create([
+        'user_id' => $user->id,
+        'work_date' => '2026-10-06',
+        'entry_type' => 'work',
+        'regular_hours' => 5.0,
+    ]);
+
+    $partialThreshold = $this->service->calculateSummary('2026-10-01', '2026-10-15', ['user_id' => $user->id]);
+    expect($partialThreshold['rows'][0]['overtime_25_hours'])->toBe(1.0)
+        ->and($partialThreshold['rows'][0]['overtime_50_hours'])->toBe(2.0)
+        ->and($partialThreshold['rows'][0]['total_overtime_hours'])->toBe(3.0)
+        ->and($partialThreshold['rows'][0]['overtime_amount'])->toBe(425.0);
+
+    // Add 3 regular hours -> 88 regular: all overtime counts in full (4h ot25 + 2h ot50)
+    AttendanceRecord::create([
+        'user_id' => $user->id,
+        'work_date' => '2026-10-07',
+        'entry_type' => 'work',
+        'regular_hours' => 3.0,
+    ]);
+
+    $metThreshold = $this->service->calculateSummary('2026-10-01', '2026-10-15', ['user_id' => $user->id]);
+    expect($metThreshold['rows'][0]['overtime_25_hours'])->toBe(4.0)
+        ->and($metThreshold['rows'][0]['overtime_50_hours'])->toBe(2.0)
+        ->and($metThreshold['rows'][0]['total_overtime_hours'])->toBe(6.0)
+        ->and($metThreshold['rows'][0]['overtime_amount'])->toBe(800.0);
+});
+
+test('pays only worked hours when pay_full_biweekly is false', function () {
+    $user = User::factory()->create([
+        'receives_payroll' => true,
+        'pay_full_biweekly' => false,
+        'monthly_salary' => 24000.00, // hourly = 100.00, full biweekly = 12,000.00
+        'active' => true,
+    ]);
+
+    // 85 regular + 4 ot25 (minHours=88 => 3h absorbed into normal hours, 1h ot25 remains)
+    // Worked normal hours = 85 + 3 = 88 => base pay = 88 * 100 = 8,800.00
+    // Overtime = 1 * 100 * 1.25 = 125.00
+    AttendanceRecord::create([
+        'user_id' => $user->id,
+        'work_date' => '2026-10-05',
+        'entry_type' => 'work',
+        'regular_hours' => 85.0,
+        'overtime_25_hours' => 4.0,
+    ]);
+
+    $summary = $this->service->calculateSummary('2026-10-01', '2026-10-15', ['user_id' => $user->id]);
+    $row = $summary['rows'][0];
+
+    expect($row['pay_full_biweekly'])->toBeFalse()
+        ->and($row['biweekly_salary'])->toBe(8800.0)
+        ->and($row['overtime_amount'])->toBe(125.0)
+        ->and($row['subtotal'])->toBe(8925.0);
+
+    // Switching back to full biweekly pays 12,000.00 regardless of hours worked
+    $user->update(['pay_full_biweekly' => true]);
+
+    $fullSummary = $this->service->calculateSummary('2026-10-01', '2026-10-15', ['user_id' => $user->id]);
+    expect($fullSummary['rows'][0]['pay_full_biweekly'])->toBeTrue()
+        ->and($fullSummary['rows'][0]['biweekly_salary'])->toBe(12000.0)
+        ->and($fullSummary['rows'][0]['subtotal'])->toBe(12125.0);
 });

@@ -5,6 +5,7 @@ use App\Models\Bank;
 use App\Models\PayrollDeductionPreset;
 use App\Models\Permission;
 use App\Models\Role;
+use App\Models\Setting;
 use App\Models\User;
 use App\Models\UserDeduction;
 use App\Models\WorkSchedule;
@@ -257,6 +258,11 @@ test('payroll summary renders, filters, closes period, allows manual entry edit,
         ]);
     }
 
+    Setting::updateOrCreate(
+        ['setting_key' => 'payroll_min_hours_for_overtime'],
+        ['setting_value' => '0', 'description' => 'Sin mínimo de horas para este escenario']
+    );
+
     AttendanceRecord::create([
         'user_id' => $employee->id,
         'work_date' => '2026-10-05',
@@ -318,9 +324,12 @@ test('admin can configure general divisor, work schedules, overtime rules, holid
         ->put(route('payroll.settings.general.update'), [
             'payroll_monthly_hours_divisor' => 176,
             'payroll_default_lunch_minutes' => 45,
+            'payroll_min_hours_for_overtime' => 80,
         ])
         ->assertRedirect()
         ->assertSessionHasNoErrors();
+
+    expect(Setting::where('setting_key', 'payroll_min_hours_for_overtime')->value('setting_value'))->toBe('80');
 
     $schedule = WorkSchedule::where('day_of_week', 1)->first();
     $this->actingAs($admin)
@@ -549,4 +558,58 @@ test('payroll summary renders dynamic deduction preset columns, calculates fixed
         ->toContain('1,500.00')
         ->toContain('2,250.00')
         ->toContain('7,750.00');
+});
+
+test('admin can toggle pay_full_biweekly per row and calculations and exports reflect it', function () {
+    $admin = createPayrollAdmin();
+
+    $employee = User::factory()->create([
+        'receives_payroll' => true,
+        'pay_full_biweekly' => true,
+        'monthly_salary' => 24000, // hourly = 100, full biweekly = 12,000
+        'active' => true,
+    ]);
+
+    AttendanceRecord::create([
+        'user_id' => $employee->id,
+        'work_date' => '2026-12-02',
+        'entry_type' => 'work',
+        'regular_hours' => 40,
+    ]);
+
+    // Toggle to worked-hours-only mode
+    $this->actingAs($admin)
+        ->patch(route('payroll.summary.pay-mode', $employee), [
+            'pay_full_biweekly' => false,
+        ])
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    expect($employee->fresh()->pay_full_biweekly)->toBeFalse();
+
+    // Summary reflects 40 * 100 = 4,000.00
+    $this->actingAs($admin)
+        ->get(route('payroll.summary.index', [
+            'user_id' => $employee->id,
+            'date_from' => '2026-12-01',
+            'date_to' => '2026-12-15',
+        ]))
+        ->assertSuccessful()
+        ->assertInertia(fn ($page) => $page
+            ->where('summary.rows.0.pay_full_biweekly', false)
+            ->where('summary.rows.0.biweekly_salary', 4000)
+            ->where('summary.totals.biweekly_salary', 4000)
+        );
+
+    // CSV & Excel exports also reflect 4,000.00
+    $csvResponse = $this->actingAs($admin)
+        ->get(route('payroll.summary.export', [
+            'user_id' => $employee->id,
+            'date_from' => '2026-12-01',
+            'date_to' => '2026-12-15',
+            'format' => 'csv',
+        ]))
+        ->assertSuccessful();
+
+    expect($csvResponse->getFile()->getContent())->toContain('4000.00');
 });

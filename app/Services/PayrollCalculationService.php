@@ -38,6 +38,7 @@ class PayrollCalculationService
     public function calculateSummary(string $dateFrom, string $dateTo, array $filters = []): array
     {
         $monthlyDivisor = $this->getMonthlyHoursDivisor();
+        $minHoursForOvertime = $this->getMinHoursForOvertime();
         $multipliers = $this->getOvertimeMultipliers();
 
         $activePresets = PayrollDeductionPreset::query()
@@ -160,22 +161,48 @@ class PayrollCalculationService
             }
 
             $regularHours = round((float) $records->sum('regular_hours'), 2);
-            $ot25Hours = round((float) $records->sum('overtime_25_hours'), 2);
-            $ot50Hours = round((float) $records->sum('overtime_50_hours'), 2);
-            $ot75Hours = round((float) $records->sum('overtime_75_hours'), 2);
-            $ot100Hours = round((float) $records->sum('overtime_100_hours'), 2);
+            $vacationHours = round((float) $records->where('entry_type', 'vacation')->where('vacation_approved', true)->sum('vacation_hours'), 2);
+            $unpaidVacationHours = round((float) $records->where('entry_type', 'vacation')->where('vacation_approved', false)->sum('vacation_hours'), 2);
+
+            $rawOt25Hours = round((float) $records->sum('overtime_25_hours'), 2);
+            $rawOt50Hours = round((float) $records->sum('overtime_50_hours'), 2);
+            $rawOt75Hours = round((float) $records->sum('overtime_75_hours'), 2);
+            $rawOt100Hours = round((float) $records->sum('overtime_100_hours'), 2);
+
+            [
+                $ot25Hours,
+                $ot50Hours,
+                $ot75Hours,
+                $ot100Hours,
+            ] = $this->applyMinHoursForOvertime(
+                $regularHours + $vacationHours,
+                $minHoursForOvertime,
+                $rawOt25Hours,
+                $rawOt50Hours,
+                $rawOt75Hours,
+                $rawOt100Hours,
+            );
             $totalOvertimeHours = round($ot25Hours + $ot50Hours + $ot75Hours + $ot100Hours, 2);
+            $absorbedOvertimeHours = round(
+                ($rawOt25Hours + $rawOt50Hours + $rawOt75Hours + $rawOt100Hours) - $totalOvertimeHours,
+                2
+            );
 
             if (! $this->matchesOvertimeFilter($overtimeFilter, $ot25Hours, $ot50Hours, $ot75Hours, $ot100Hours, $totalOvertimeHours)) {
                 continue;
             }
 
             $monthlySalary = (float) ($user->monthly_salary ?? 0);
-            $biweeklySalary = $isPayrollUser ? round($monthlySalary / 2, 2) : 0.0;
-
             $hourlyRate = $user->hourly_rate
                 ? (float) $user->hourly_rate
                 : ($monthlySalary > 0 ? round($monthlySalary / $monthlyDivisor, 4) : 0.0);
+
+            $payFullBiweekly = $user->pay_full_biweekly ?? true;
+            $biweeklySalary = $isPayrollUser
+                ? ($payFullBiweekly
+                    ? round($monthlySalary / 2, 2)
+                    : round(($regularHours + $absorbedOvertimeHours) * $hourlyRate, 2))
+                : 0.0;
 
             $ot25Amount = round($ot25Hours * $hourlyRate * $multipliers[25], 2);
             $ot50Amount = round($ot50Hours * $hourlyRate * $multipliers[50], 2);
@@ -183,8 +210,6 @@ class PayrollCalculationService
             $ot100Amount = round($ot100Hours * $hourlyRate * $multipliers[100], 2);
             $overtimeAmount = round($ot25Amount + $ot50Amount + $ot75Amount + $ot100Amount, 2);
 
-            $vacationHours = round((float) $records->where('entry_type', 'vacation')->where('vacation_approved', true)->sum('vacation_hours'), 2);
-            $unpaidVacationHours = round((float) $records->where('entry_type', 'vacation')->where('vacation_approved', false)->sum('vacation_hours'), 2);
             $vacationAmount = round($vacationHours * $hourlyRate, 2);
 
             $commissionsAmount = round((float) $commissions->sum('calculated_comission_amount'), 2);
@@ -323,6 +348,7 @@ class PayrollCalculationService
                 'employee_code' => $user->employee_code,
                 'role_name' => $user->role?->name,
                 'receives_payroll' => $isPayrollUser,
+                'pay_full_biweekly' => (bool) $payFullBiweekly,
                 'monthly_salary' => round($monthlySalary, 2),
                 'biweekly_salary' => $biweeklySalary,
                 'hourly_rate' => round($hourlyRate, 4),
@@ -434,6 +460,50 @@ class PayrollCalculationService
         $parsed = (float) $val;
 
         return $parsed > 0 ? $parsed : 240.0;
+    }
+
+    public function getMinHoursForOvertime(): float
+    {
+        $val = Setting::query()->where('setting_key', 'payroll_min_hours_for_overtime')->value('setting_value');
+
+        if ($val === null || $val === '') {
+            return 88.0;
+        }
+
+        return max(0.0, (float) $val);
+    }
+
+    /**
+     * Descuenta del total de horas extras las horas faltantes para alcanzar el mínimo requerido.
+     *
+     * @return array{0: float, 1: float, 2: float, 3: float}
+     */
+    protected function applyMinHoursForOvertime(
+        float $normalHours,
+        float $minHoursForOvertime,
+        float $ot25,
+        float $ot50,
+        float $ot75,
+        float $ot100
+    ): array {
+        if ($minHoursForOvertime <= 0 || $normalHours >= $minHoursForOvertime) {
+            return [$ot25, $ot50, $ot75, $ot100];
+        }
+
+        $deficit = round($minHoursForOvertime - $normalHours, 2);
+        $buckets = [$ot25, $ot50, $ot75, $ot100];
+
+        foreach ($buckets as $index => $hours) {
+            if ($deficit <= 0) {
+                break;
+            }
+
+            $absorbed = min($hours, $deficit);
+            $buckets[$index] = round($hours - $absorbed, 2);
+            $deficit = round($deficit - $absorbed, 2);
+        }
+
+        return [$buckets[0], $buckets[1], $buckets[2], $buckets[3]];
     }
 
     /**

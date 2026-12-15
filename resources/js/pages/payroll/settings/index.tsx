@@ -126,6 +126,7 @@ interface Props {
     generalSettings: {
         payroll_monthly_hours_divisor: string;
         payroll_default_lunch_minutes: string;
+        payroll_min_hours_for_overtime: string;
     };
 }
 
@@ -142,6 +143,8 @@ export default function PayrollSettingsIndex({
             generalSettings.payroll_monthly_hours_divisor,
         payroll_default_lunch_minutes:
             generalSettings.payroll_default_lunch_minutes,
+        payroll_min_hours_for_overtime:
+            generalSettings.payroll_min_hours_for_overtime,
     });
 
     // Schedules state
@@ -466,15 +469,17 @@ export default function PayrollSettingsIndex({
                                 </CardTitle>
                                 <CardDescription>
                                     Divisor utilizado para calcular el valor
-                                    hora a partir del salario mensual y duración
-                                    de almuerzo por defecto.
+                                    hora a partir del salario mensual, duración
+                                    de almuerzo por defecto y horas mínimas
+                                    quincenales para comenzar a contar horas
+                                    extras.
                                 </CardDescription>
                             </CardHeader>
                             <CardContent>
                                 <form
                                     onSubmit={submitGeneral}
                                     noValidate
-                                    className="grid grid-cols-1 items-end gap-4 md:grid-cols-3"
+                                    className="grid grid-cols-1 items-end gap-4 md:grid-cols-4"
                                 >
                                     <div className="grid gap-1.5">
                                         <Label htmlFor="divisor">
@@ -535,6 +540,38 @@ export default function PayrollSettingsIndex({
                                             message={
                                                 generalForm.errors
                                                     .payroll_default_lunch_minutes
+                                            }
+                                        />
+                                    </div>
+                                    <div className="grid gap-1.5">
+                                        <Label htmlFor="min-overtime-hours">
+                                            Horas Mínimas (Horas Extras)
+                                        </Label>
+                                        <Input
+                                            id="min-overtime-hours"
+                                            type="number"
+                                            step="0.5"
+                                            min="0"
+                                            max="744"
+                                            value={
+                                                generalForm.data
+                                                    .payroll_min_hours_for_overtime
+                                            }
+                                            onChange={(e) =>
+                                                generalForm.setData(
+                                                    'payroll_min_hours_for_overtime',
+                                                    e.target.value,
+                                                )
+                                            }
+                                            aria-invalid={
+                                                !!generalForm.errors
+                                                    .payroll_min_hours_for_overtime
+                                            }
+                                        />
+                                        <InputError
+                                            message={
+                                                generalForm.errors
+                                                    .payroll_min_hours_for_overtime
                                             }
                                         />
                                     </div>

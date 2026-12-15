@@ -25,6 +25,7 @@ class PayrollSettingsController extends Controller
             'generalSettings' => [
                 'payroll_monthly_hours_divisor' => (string) (Setting::where('setting_key', 'payroll_monthly_hours_divisor')->value('setting_value') ?? '240'),
                 'payroll_default_lunch_minutes' => (string) (Setting::where('setting_key', 'payroll_default_lunch_minutes')->value('setting_value') ?? '60'),
+                'payroll_min_hours_for_overtime' => (string) (Setting::where('setting_key', 'payroll_min_hours_for_overtime')->value('setting_value') ?? '88'),
             ],
         ]);
     }
@@ -36,11 +37,13 @@ class PayrollSettingsController extends Controller
         $validated = $request->validate([
             'payroll_monthly_hours_divisor' => 'required|numeric|min:1|max:744',
             'payroll_default_lunch_minutes' => 'required|integer|min:0|max:240',
+            'payroll_min_hours_for_overtime' => 'required|numeric|min:0|max:744',
         ]);
 
         $descriptions = [
             'payroll_monthly_hours_divisor' => 'Cantidad de horas mensuales entre las que se divide el salario mensual para calcular el valor hora',
             'payroll_default_lunch_minutes' => 'Minutos de almuerzo por defecto para la jornada laboral normal',
+            'payroll_min_hours_for_overtime' => 'Horas mínimas trabajadas en la quincena para comenzar a contar horas extras',
         ];
 
         foreach ($validated as $key => $value) {

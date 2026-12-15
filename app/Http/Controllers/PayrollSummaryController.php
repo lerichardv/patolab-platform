@@ -131,6 +131,26 @@ class PayrollSummaryController extends Controller
         ]);
     }
 
+    public function updatePayMode(Request $request, User $user)
+    {
+        Gate::authorize('payroll.view');
+
+        $validated = $request->validate([
+            'pay_full_biweekly' => 'required|boolean',
+        ]);
+
+        $user->update([
+            'pay_full_biweekly' => $validated['pay_full_biweekly'],
+        ]);
+
+        return redirect()->back()->with(
+            'success',
+            $validated['pay_full_biweekly']
+                ? "Configurado pago de quincena completa para {$user->name}."
+                : "Configurado pago por horas trabajadas para {$user->name}."
+        );
+    }
+
     public function export(Request $request)
     {
         Gate::authorize('payroll.export');

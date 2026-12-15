@@ -353,6 +353,7 @@ Route::middleware(['auth:web', 'verified'])->group(function () {
         Route::get('summary/export', [PayrollSummaryController::class, 'export'])->name('summary.export');
         Route::get('summary/pdf', [PayrollSummaryController::class, 'exportPdf'])->name('summary.pdf');
         Route::get('summary/{user}/details', [PayrollSummaryController::class, 'userDetails'])->name('summary.details');
+        Route::patch('summary/{user}/pay-mode', [PayrollSummaryController::class, 'updatePayMode'])->name('summary.pay-mode');
         Route::get('summary/{user}/payslip', [PayrollSummaryController::class, 'payslipPdf'])->name('summary.payslip');
 
         Route::get('loans', [UserDeductionController::class, 'index'])->name('loans.index');
