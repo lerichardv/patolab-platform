@@ -459,3 +459,47 @@ test('stickers data endpoint resolves specimen when only cutting_id is passed', 
         ->and($specimens)->toHaveCount(1)
         ->and($specimens[0]['id'])->toBe($this->specimen->id);
 });
+
+test('specimen sticker blade view auto-adjusts line count class and omits empty editable rows', function () {
+    $baseLabel = [
+        'code' => 'CXL-5773-12-2026',
+        'laboratory_name' => 'PATOLAB',
+        'name_line_1' => 'Gladis Oneida',
+        'name_line_2' => 'Portillo Lara',
+        'cutting_code' => null,
+        'qr_data_uri' => 'data:image/png;base64,mock',
+    ];
+
+    $htmlTwoLines = view('pdf.stickers.specimen_sticker', [
+        'labels' => [
+            array_merge($baseLabel, ['biopsy_number' => '', 'marker_name' => '   ']),
+        ],
+        'arialNarrowBase64' => '',
+    ])->render();
+
+    expect($htmlTwoLines)->toContain('sticker-page lines-2')
+        ->and($htmlTwoLines)->not->toContain('<div class="line-biopsy">')
+        ->and($htmlTwoLines)->not->toContain('<div class="line-marker">');
+
+    $htmlThreeLines = view('pdf.stickers.specimen_sticker', [
+        'labels' => [
+            array_merge($baseLabel, ['biopsy_number' => 'BX-2026-0045', 'marker_name' => '']),
+        ],
+        'arialNarrowBase64' => '',
+    ])->render();
+
+    expect($htmlThreeLines)->toContain('sticker-page lines-3')
+        ->and($htmlThreeLines)->toContain('<div class="line-biopsy">BX-2026-0045</div>')
+        ->and($htmlThreeLines)->not->toContain('<div class="line-marker">');
+
+    $htmlFourLines = view('pdf.stickers.specimen_sticker', [
+        'labels' => [
+            array_merge($baseLabel, ['biopsy_number' => 'BX-2026-0045', 'marker_name' => 'HER2']),
+        ],
+        'arialNarrowBase64' => '',
+    ])->render();
+
+    expect($htmlFourLines)->toContain('sticker-page lines-4')
+        ->and($htmlFourLines)->toContain('<div class="line-biopsy">BX-2026-0045</div>')
+        ->and($htmlFourLines)->toContain('<div class="line-marker">HER2</div>');
+});

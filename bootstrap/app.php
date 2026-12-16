@@ -4,6 +4,7 @@ use App\Http\Middleware\EncryptCookies;
 use App\Http\Middleware\EnsureCustomerPortalActive;
 use App\Http\Middleware\HandleAppearance;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\RestrictPortalSubdomain;
 use Illuminate\Cookie\Middleware\EncryptCookies as BaseEncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -24,11 +25,16 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->replace(BaseEncryptCookies::class, EncryptCookies::class);
 
-        $middleware->web(append: [
-            HandleAppearance::class,
-            HandleInertiaRequests::class,
-            AddLinkHeadersForPreloadedAssets::class,
-        ]);
+        $middleware->web(
+            prepend: [
+                RestrictPortalSubdomain::class,
+            ],
+            append: [
+                HandleAppearance::class,
+                HandleInertiaRequests::class,
+                AddLinkHeadersForPreloadedAssets::class,
+            ],
+        );
 
         $middleware->validateCsrfTokens(except: [
             'api/collaboration',

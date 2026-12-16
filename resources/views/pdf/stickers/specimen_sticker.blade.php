@@ -49,10 +49,11 @@
             overflow: hidden;
             page-break-after: always;
             break-after: page;
-            padding: 0.015in 0.015in 0.015in 0.015in;
+            padding: 0.03in 0.015in 0.015in 0.015in;
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
+            align-items: flex-start;
+            justify-content: center;
         }
 
         .sticker-page:last-child {
@@ -63,7 +64,7 @@
         /* Top Right Cutting Badge */
         .cutting-badge {
             position: absolute;
-            top: 0.012in;
+            top: 0.025in;
             right: 0.015in;
             font-size: 11.5pt;
             font-weight: bold;
@@ -95,22 +96,23 @@
             letter-spacing: -0.35px;
         }
 
-        /* Top Block: 4 Lines */
+        /* Top Block: Auto-sized 2 to 4 compact lines */
         .top-block {
             width: 100%;
-            height: 0.46in;
             display: flex;
             flex-direction: column;
             align-items: flex-start;
-            justify-content: space-between;
+            justify-content: flex-start;
+            gap: 0.01in;
             text-align: left;
             overflow: hidden;
+            flex-shrink: 0;
         }
 
         .line-lab {
             font-size: 5.7pt;
             font-weight: bold;
-            line-height: 1.0;
+            line-height: 0.95;
             letter-spacing: -0.2px;
             white-space: nowrap;
             overflow: hidden;
@@ -140,7 +142,7 @@
         .line-biopsy {
             font-size: 7.2pt;
             font-weight: bold;
-            line-height: 1.0;
+            line-height: 0.95;
             letter-spacing: -0.15px;
             white-space: nowrap;
             overflow: hidden;
@@ -152,7 +154,7 @@
         .line-sequence {
             font-size: 8.5pt;
             font-weight: bold;
-            line-height: 1.0;
+            line-height: 0.95;
             letter-spacing: -0.25px;
             white-space: nowrap;
             overflow: hidden;
@@ -165,7 +167,7 @@
         .line-marker {
             font-size: 7.0pt;
             font-weight: bold;
-            line-height: 1.0;
+            line-height: 0.95;
             letter-spacing: -0.1px;
             white-space: nowrap;
             overflow: hidden;
@@ -178,52 +180,80 @@
         /* Bottom Block: QR on left + Patient Name on right */
         .bottom-block {
             width: 100%;
-            height: 0.38in;
+            margin-top: 0.025in;
             display: flex;
             flex-direction: row;
-            align-items: flex-end;
+            align-items: center;
             justify-content: flex-start;
             overflow: hidden;
+            flex-shrink: 0;
         }
 
         .qr-wrapper {
-            width: 0.34in;
-            height: 0.34in;
+            width: 0.42in;
+            height: 0.42in;
             flex-shrink: 0;
             display: flex;
-            align-items: flex-end;
-            justify-content: flex-start;
+            align-items: center;
+            justify-content: center;
             margin: 0;
             padding: 0;
         }
 
         .qr-wrapper img {
-            width: 0.34in;
-            height: 0.34in;
+            width: 100%;
+            height: 100%;
             display: block;
             image-rendering: pixelated;
         }
 
+        .lines-4 .qr-wrapper {
+            width: 0.42in;
+            height: 0.42in;
+        }
+
+        .lines-3 .qr-wrapper {
+            width: 0.45in;
+            height: 0.45in;
+        }
+
+        .lines-2 .qr-wrapper {
+            width: 0.48in;
+            height: 0.48in;
+        }
+
         .patient-wrapper {
             flex: 1;
-            margin-left: 0.035in;
-            height: 0.34in;
+            min-width: 0;
+            margin-left: 0.025in;
+            height: 100%;
             display: flex;
             flex-direction: column;
+            align-items: flex-start;
             justify-content: center;
             overflow: hidden;
             text-align: left;
         }
 
         .patient-line {
-            font-size: 6.5pt;
+            width: 100%;
+            font-size: 6.2pt;
             font-weight: bold;
-            line-height: 1.1;
+            line-height: 1.08;
             letter-spacing: -0.25px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+            text-align: left;
             color: #000000;
+        }
+
+        .lines-3 .patient-line {
+            font-size: 6.0pt;
+        }
+
+        .lines-2 .patient-line {
+            font-size: 5.8pt;
         }
     </style>
 </head>
@@ -232,20 +262,23 @@
         @php
             $rawCutting = trim((string) ($label['cutting_code'] ?? ''));
             $cLen = !empty($rawCutting) ? min(max(mb_strlen($rawCutting), 1), 4) : 0;
+            $hasBiopsy = !empty(trim((string) ($label['biopsy_number'] ?? '')));
+            $hasMarker = !empty(trim((string) ($label['marker_name'] ?? '')));
+            $lineCount = 2 + ($hasBiopsy ? 1 : 0) + ($hasMarker ? 1 : 0);
         @endphp
-        <div class="sticker-page">
+        <div class="sticker-page lines-{{ $lineCount }}">
             @if (!empty($rawCutting))
                 <div class="cutting-badge len-{{ $cLen }}">{{ strtoupper($rawCutting) }}</div>
             @endif
 
             <div class="top-block {{ $cLen > 0 ? 'has-cutting has-cutting-' . $cLen : '' }}">
                 <div class="line-lab">{{ $label['laboratory_name'] ?? 'Laboratorio Patolab' }}</div>
-                @if (!empty($label['biopsy_number']))
-                    <div class="line-biopsy">{{ $label['biopsy_number'] }}</div>
+                @if ($hasBiopsy)
+                    <div class="line-biopsy">{{ trim((string) $label['biopsy_number']) }}</div>
                 @endif
                 <div class="line-sequence">{{ strtoupper($label['code']) }}</div>
-                @if (!empty($label['marker_name']))
-                    <div class="line-marker">{{ $label['marker_name'] }}</div>
+                @if ($hasMarker)
+                    <div class="line-marker">{{ trim((string) $label['marker_name']) }}</div>
                 @endif
             </div>
 

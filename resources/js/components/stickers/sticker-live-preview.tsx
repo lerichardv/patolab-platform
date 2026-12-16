@@ -538,6 +538,7 @@ export default function StickerLivePreview({
         const cLen = cleanCutting
             ? Math.min(Math.max(cleanCutting.length, 1), 4)
             : 0;
+        const lineCount = 2 + (biopsy ? 1 : 0) + (marker ? 1 : 0);
 
         stickerHtml = `
 <style>
@@ -569,10 +570,11 @@ export default function StickerLivePreview({
     height: 0.9375in;
     position: relative;
     overflow: hidden;
-    padding: 0.015in 0.015in 0.015in 0.015in;
+    padding: 0.03in 0.015in 0.015in 0.015in;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    align-items: flex-start;
+    justify-content: center;
     background: #ffffff;
     color: #000000;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.12);
@@ -580,7 +582,7 @@ export default function StickerLivePreview({
 }
 .cutting-badge {
     position: absolute;
-    top: 0.012in;
+    top: 0.025in;
     right: 0.015in;
     font-size: 11.5pt;
     font-weight: bold;
@@ -609,18 +611,19 @@ export default function StickerLivePreview({
 }
 .top-block {
     width: 100%;
-    height: 0.46in;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    justify-content: space-between;
+    justify-content: flex-start;
+    gap: 0.01in;
     text-align: left;
     overflow: hidden;
+    flex-shrink: 0;
 }
 .line-lab {
     font-size: 5.7pt;
     font-weight: bold;
-    line-height: 1.0;
+    line-height: 0.95;
     letter-spacing: -0.2px;
     white-space: nowrap;
     overflow: hidden;
@@ -645,7 +648,7 @@ export default function StickerLivePreview({
 .line-biopsy {
     font-size: 7.2pt;
     font-weight: bold;
-    line-height: 1.0;
+    line-height: 0.95;
     letter-spacing: -0.15px;
     white-space: nowrap;
     overflow: hidden;
@@ -656,7 +659,7 @@ export default function StickerLivePreview({
 .line-sequence {
     font-size: 8.5pt;
     font-weight: bold;
-    line-height: 1.0;
+    line-height: 0.95;
     letter-spacing: -0.25px;
     white-space: nowrap;
     overflow: hidden;
@@ -668,7 +671,7 @@ export default function StickerLivePreview({
 .line-marker {
     font-size: 7.0pt;
     font-weight: bold;
-    line-height: 1.0;
+    line-height: 0.95;
     letter-spacing: -0.1px;
     white-space: nowrap;
     overflow: hidden;
@@ -679,50 +682,73 @@ export default function StickerLivePreview({
 }
 .bottom-block {
     width: 100%;
-    height: 0.38in;
+    margin-top: 0.025in;
     display: flex;
     flex-direction: row;
-    align-items: flex-end;
+    align-items: center;
     justify-content: flex-start;
     overflow: hidden;
+    flex-shrink: 0;
 }
 .qr-wrapper {
-    width: 0.34in;
-    height: 0.34in;
+    width: 0.42in;
+    height: 0.42in;
     flex-shrink: 0;
     display: flex;
-    align-items: flex-end;
-    justify-content: flex-start;
+    align-items: center;
+    justify-content: center;
     margin: 0;
     padding: 0;
 }
 .qr-wrapper svg {
-    width: 0.34in;
-    height: 0.34in;
+    width: 100%;
+    height: 100%;
     display: block;
+}
+.lines-4 .qr-wrapper {
+    width: 0.42in;
+    height: 0.42in;
+}
+.lines-3 .qr-wrapper {
+    width: 0.45in;
+    height: 0.45in;
+}
+.lines-2 .qr-wrapper {
+    width: 0.48in;
+    height: 0.48in;
 }
 .patient-wrapper {
     flex: 1;
-    margin-left: 0.035in;
-    height: 0.34in;
+    min-width: 0;
+    margin-left: 0.025in;
+    height: 100%;
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     justify-content: center;
     overflow: hidden;
     text-align: left;
 }
 .patient-line {
-    font-size: 6.5pt;
+    width: 100%;
+    font-size: 6.2pt;
     font-weight: bold;
-    line-height: 1.1;
+    line-height: 1.08;
     letter-spacing: -0.25px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    text-align: left;
     color: #000000;
 }
+.lines-3 .patient-line {
+    font-size: 6.0pt;
+}
+.lines-2 .patient-line {
+    font-size: 5.8pt;
+}
 </style>
-<div class="sticker-page">
+<div class="sticker-page lines-${lineCount}">
     ${cleanCutting ? `<div class="cutting-badge len-${cLen}">${escapeHtml(cleanCutting.toUpperCase())}</div>` : ''}
     <div class="top-block ${cLen > 0 ? `has-cutting has-cutting-${cLen}` : ''}">
         <div class="line-lab">${escapeHtml(lab.toUpperCase())}</div>
