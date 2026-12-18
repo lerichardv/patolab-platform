@@ -13,6 +13,7 @@ import {
     Plus,
     Calendar,
     Check,
+    CircleMinus,
     ArrowLeft,
     ArrowDown,
     Unlock,
@@ -163,6 +164,7 @@ import type {
     ReportEditorProps as Props,
     Specimen,
     SpecimenReport,
+    SpecimenReportResult,
 } from './types';
 import { cleanPastedHtml, isEmptyHtml, isSelectionInTable } from './utils';
 
@@ -472,11 +474,11 @@ export default function ReportWorkspace({
         }
     }
 
-    const [isPositive, setIsPositive] = useState<boolean | null>(
+    const [isPositive, setIsPositive] = useState<SpecimenReportResult | null>(
         report?.is_positive ?? null,
     );
     const [prevReportIsPositive, setPrevReportIsPositive] = useState<
-        boolean | null | undefined
+        SpecimenReportResult | null | undefined
     >(report?.is_positive);
 
     if (report?.is_positive !== prevReportIsPositive) {
@@ -2231,7 +2233,7 @@ export default function ReportWorkspace({
             });
     };
 
-    const handleIsPositiveChange = (value: boolean | null) => {
+    const handleIsPositiveChange = (value: SpecimenReportResult | null) => {
         setIsPositive(value);
 
         saveReportEditor(specimen.sequence_code, {
@@ -3089,14 +3091,21 @@ export default function ReportWorkspace({
                                                 <span className="font-medium text-muted-foreground">
                                                     Resultado:
                                                 </span>
-                                                {isPositive === true ? (
+                                                {isPositive === 'positive' ? (
                                                     <strong className="inline-flex items-center gap-1 text-red-600 dark:text-red-400">
                                                         <Flag className="h-3.5 w-3.5 fill-red-500 text-red-600" />
                                                         Positivo
                                                     </strong>
-                                                ) : isPositive === false ? (
+                                                ) : isPositive ===
+                                                  'negative' ? (
                                                     <strong className="text-emerald-600 dark:text-emerald-400">
                                                         Negativo
+                                                    </strong>
+                                                ) : isPositive ===
+                                                  'non_diagnostic' ? (
+                                                    <strong className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                                                        <CircleMinus className="h-3.5 w-3.5" />
+                                                        No diagnóstico
                                                     </strong>
                                                 ) : (
                                                     <span className="text-muted-foreground">

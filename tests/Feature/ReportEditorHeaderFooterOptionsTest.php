@@ -155,22 +155,30 @@ test('addendum heading toggle controls ADDENDUM section-header in paginator and 
     expect($pdfHtml)->not->toContain('<div class="section-header-title">ADDENDUM</div>');
 });
 
-test('report editor save persists is_positive as true, false, or null', function () {
+test('report editor save persists is_positive as positive, negative, non_diagnostic, or null', function () {
     $this->actingAs($this->user)
         ->postJson(route('specimens.report-editor.save', $this->specimen->sequence_code), [
-            'is_positive' => true,
+            'is_positive' => 'positive',
         ])
         ->assertOk();
 
-    expect($this->report->fresh()->is_positive)->toBeTrue();
+    expect($this->report->fresh()->is_positive)->toBe('positive');
 
     $this->actingAs($this->user)
         ->postJson(route('specimens.report-editor.save', $this->specimen->sequence_code), [
-            'is_positive' => false,
+            'is_positive' => 'negative',
         ])
         ->assertOk();
 
-    expect($this->report->fresh()->is_positive)->toBeFalse();
+    expect($this->report->fresh()->is_positive)->toBe('negative');
+
+    $this->actingAs($this->user)
+        ->postJson(route('specimens.report-editor.save', $this->specimen->sequence_code), [
+            'is_positive' => 'non_diagnostic',
+        ])
+        ->assertOk();
+
+    expect($this->report->fresh()->is_positive)->toBe('non_diagnostic');
 
     $this->actingAs($this->user)
         ->postJson(route('specimens.report-editor.save', $this->specimen->sequence_code), [

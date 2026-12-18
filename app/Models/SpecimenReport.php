@@ -258,7 +258,6 @@ class SpecimenReport extends Model
         'finalization_date' => 'date',
         'auto_finalization_date' => 'boolean',
         'english_header_footer' => 'boolean',
-        'is_positive' => 'boolean',
         'addendum_show_header' => 'boolean',
         'addendum_show_signature' => 'boolean',
         'generated_at' => 'datetime',

@@ -14,13 +14,15 @@ export interface SectionOrderItem {
     [key: string]: any;
 }
 
+export type SpecimenReportResult = 'positive' | 'negative' | 'non_diagnostic';
+
 export interface SpecimenReport {
     id: number;
     report_date: string;
     finalization_date?: string;
     auto_finalization_date?: boolean;
     english_header_footer?: boolean;
-    is_positive?: boolean | null;
+    is_positive?: SpecimenReportResult | null;
     macroscopy_html: string | null;
     microscopy_html: string | null;
     diagnosis_html: string | null;

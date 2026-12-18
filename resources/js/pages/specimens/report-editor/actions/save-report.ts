@@ -1,3 +1,4 @@
+import type { SpecimenReportResult } from '../types';
 import { postJson } from './client';
 
 export interface ReportEditorSavePayload {
@@ -10,7 +11,7 @@ export interface ReportEditorSavePayload {
     finalization_date?: string | null;
     auto_finalization_date?: boolean;
     english_header_footer?: boolean;
-    is_positive?: boolean | null;
+    is_positive?: SpecimenReportResult | null;
     addendum_show_header?: boolean;
     addendum_show_signature?: boolean;
     macroscopy_html?: string;

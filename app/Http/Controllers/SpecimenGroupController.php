@@ -1703,6 +1703,7 @@ class SpecimenGroupController extends Controller
                 'specimens.category',
                 'specimens.referrerRelation',
                 'specimens.priority',
+                'specimens.report:id,is_positive',
                 'invoice',
                 'customer',
             ])

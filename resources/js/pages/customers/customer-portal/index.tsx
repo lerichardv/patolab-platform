@@ -1,6 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import debounce from 'lodash/debounce';
 import {
+    CircleMinus,
     Clock,
     Download,
     Eye,
@@ -65,7 +66,7 @@ interface Specimen {
     report_id: number | null;
     report?: {
         id: number;
-        is_positive?: boolean | null;
+        is_positive?: 'positive' | 'negative' | 'non_diagnostic' | null;
     } | null;
     keyword_context?: string;
     keyword_context_clean?: string;
@@ -770,7 +771,7 @@ export default function CustomerPortalIndex({
                                                     </span>
                                                     {specimen.report
                                                         ?.is_positive ===
-                                                    true ? (
+                                                    'positive' ? (
                                                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400">
                                                             <Flag
                                                                 className="h-3 w-3 shrink-0 fill-red-500 text-red-600"
@@ -780,9 +781,19 @@ export default function CustomerPortalIndex({
                                                         </span>
                                                     ) : specimen.report
                                                           ?.is_positive ===
-                                                      false ? (
+                                                      'negative' ? (
                                                         <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                                                             Negativo
+                                                        </span>
+                                                    ) : specimen.report
+                                                          ?.is_positive ===
+                                                      'non_diagnostic' ? (
+                                                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                                            <CircleMinus
+                                                                className="h-3 w-3 shrink-0"
+                                                                aria-hidden="true"
+                                                            />
+                                                            No diagnóstico
                                                         </span>
                                                     ) : null}
                                                 </div>

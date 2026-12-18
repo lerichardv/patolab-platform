@@ -968,7 +968,7 @@ class ReportEditorController extends Controller
             'finalization_date' => 'nullable|string',
             'auto_finalization_date' => 'nullable|boolean',
             'english_header_footer' => 'nullable|boolean',
-            'is_positive' => 'nullable|boolean',
+            'is_positive' => 'nullable|string|in:positive,negative,non_diagnostic',
             'macroscopy_html' => 'nullable|string',
             'microscopy_html' => 'nullable|string',
             'diagnosis_html' => 'nullable|string',
@@ -1063,9 +1063,10 @@ class ReportEditorController extends Controller
         }
 
         if ($request->has('is_positive')) {
-            $updateData['is_positive'] = is_null($request->input('is_positive'))
-                ? null
-                : $request->boolean('is_positive');
+            $isPositiveInput = $request->input('is_positive');
+            $updateData['is_positive'] = is_string($isPositiveInput) && $isPositiveInput !== ''
+                ? $isPositiveInput
+                : null;
         }
 
         if ($request->has('addendum_show_header') && $hasGeneralAccess) {

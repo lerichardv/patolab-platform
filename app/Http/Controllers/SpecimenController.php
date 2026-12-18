@@ -2002,6 +2002,7 @@ class SpecimenController extends Controller
                 'category',
                 'referrerRelation',
                 'group',
+                'report:id,is_positive',
             ])
             ->first();
 

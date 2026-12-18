@@ -13,6 +13,8 @@ import {
     CheckCircle2,
     Loader2,
     AlertTriangle,
+    Flag,
+    CircleMinus,
 } from 'lucide-react';
 import React from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -264,6 +266,44 @@ export default function PublicGroupProgress({ group }: Props) {
                                                                 className={`h-3.5 w-3.5 text-muted-foreground transition-transform duration-200 ${expandedSpecimens[specimen.id] ? 'rotate-180 text-primary' : 'group-hover/badge:text-foreground'}`}
                                                             />
                                                         </div>
+
+                                                        {[
+                                                            'finalized',
+                                                            'delivered',
+                                                        ].includes(
+                                                            specimen.status,
+                                                        ) &&
+                                                            (specimen.report
+                                                                ?.is_positive ===
+                                                            'positive' ? (
+                                                                <Badge
+                                                                    variant="outline"
+                                                                    className="gap-1 border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+                                                                >
+                                                                    <Flag className="h-3 w-3 fill-red-500 text-red-600" />
+                                                                    Positivo
+                                                                </Badge>
+                                                            ) : specimen.report
+                                                                  ?.is_positive ===
+                                                              'negative' ? (
+                                                                <Badge
+                                                                    variant="outline"
+                                                                    className="border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-400"
+                                                                >
+                                                                    Negativo
+                                                                </Badge>
+                                                            ) : specimen.report
+                                                                  ?.is_positive ===
+                                                              'non_diagnostic' ? (
+                                                                <Badge
+                                                                    variant="outline"
+                                                                    className="gap-1 border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                                                >
+                                                                    <CircleMinus className="h-3 w-3" />
+                                                                    No
+                                                                    diagnóstico
+                                                                </Badge>
+                                                            ) : null)}
 
                                                         {specimen.priority && (
                                                             <div className="ml-1 flex items-center gap-1.5">

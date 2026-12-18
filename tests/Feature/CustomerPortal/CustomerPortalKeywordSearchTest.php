@@ -67,7 +67,7 @@ beforeEach(function () {
         'report_date' => now()->toDateString(),
         'diagnosis_html' => '<p>Adenocarcinoma gástrico moderadamente diferenciado</p>',
         'microscopy_html' => '<p>Infiltración glandular atípica</p>',
-        'is_positive' => true,
+        'is_positive' => 'positive',
     ]);
 
     $this->finalizedSpecimen = Specimen::create([
@@ -137,7 +137,7 @@ test('customer portal stream searches finalized report content, returns ndjson s
         ->and($first['data']['sequence_code'])->toBe('BX-1001-12-2026')
         ->and($first['data']['matched_field'])->toBe('Diagnóstico')
         ->and($first['data']['keyword_context'])->toContain('Adenocarcinoma')
-        ->and($first['data']['report']['is_positive'])->toBeTrue()
+        ->and($first['data']['report']['is_positive'])->toBe('positive')
         ->and($done['type'])->toBe('done')
         ->and($done['total'])->toBe(1);
 });

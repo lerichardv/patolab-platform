@@ -10,6 +10,7 @@ import {
     ArrowDown,
     ArrowRight,
     Check,
+    CircleMinus,
     Coins,
     FileText,
     Flag,
@@ -38,6 +39,7 @@ import {
 } from '@/components/ui/select';
 import { useAppearance } from '@/hooks/use-appearance';
 import { cn } from '@/lib/utils';
+import type { SpecimenReportResult } from '../types';
 
 interface CompleteMicroscopyDialogProps {
     open: boolean;
@@ -49,8 +51,10 @@ interface CompleteMicroscopyDialogProps {
     onBeforeCommissionStep?: () => boolean;
     onConfirm: () => void;
     onApproved?: (specimen?: any) => void;
-    isPositive: boolean | null;
-    onIsPositiveChange: (value: boolean | null) => void | Promise<void>;
+    isPositive: SpecimenReportResult | null;
+    onIsPositiveChange: (
+        value: SpecimenReportResult | null,
+    ) => void | Promise<void>;
 }
 
 export const CompleteMicroscopyDialog: React.FC<
@@ -370,13 +374,11 @@ export const CompleteMicroscopyDialog: React.FC<
         }
     };
 
-    const isPositiveSelected = isPositive === true || isPositive === false;
-    const isPositiveDropdownValue =
-        isPositive === true
-            ? 'yes'
-            : isPositive === false
-              ? 'no'
-              : 'unselected';
+    const isPositiveSelected =
+        isPositive === 'positive' ||
+        isPositive === 'negative' ||
+        isPositive === 'non_diagnostic';
+    const isPositiveDropdownValue = isPositive ?? 'unselected';
 
     const handleStep1Continue = () => {
         if (
@@ -459,14 +461,18 @@ export const CompleteMicroscopyDialog: React.FC<
                         {step === 1 && (
                             <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
                                 <div className="flex items-center gap-2">
-                                    <Flag
-                                        className={cn(
-                                            'h-3.5 w-3.5 shrink-0',
-                                            isPositive === true
-                                                ? 'fill-red-500 text-red-600'
-                                                : 'text-muted-foreground',
-                                        )}
-                                    />
+                                    {isPositive === 'non_diagnostic' ? (
+                                        <CircleMinus className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                    ) : (
+                                        <Flag
+                                            className={cn(
+                                                'h-3.5 w-3.5 shrink-0',
+                                                isPositive === 'positive'
+                                                    ? 'fill-red-500 text-red-600'
+                                                    : 'text-muted-foreground',
+                                            )}
+                                        />
+                                    )}
                                     <label
                                         htmlFor="specimen-is-positive-select"
                                         className="text-xs font-semibold whitespace-nowrap text-foreground"
@@ -479,10 +485,12 @@ export const CompleteMicroscopyDialog: React.FC<
                                     <Select
                                         value={isPositiveDropdownValue}
                                         onValueChange={(val) => {
-                                            if (val === 'yes') {
-                                                onIsPositiveChange(true);
-                                            } else if (val === 'no') {
-                                                onIsPositiveChange(false);
+                                            if (
+                                                val === 'positive' ||
+                                                val === 'negative' ||
+                                                val === 'non_diagnostic'
+                                            ) {
+                                                onIsPositiveChange(val);
                                             } else {
                                                 onIsPositiveChange(null);
                                             }
@@ -502,11 +510,14 @@ export const CompleteMicroscopyDialog: React.FC<
                                             <SelectItem value="unselected">
                                                 Sin seleccionar
                                             </SelectItem>
-                                            <SelectItem value="yes">
+                                            <SelectItem value="positive">
                                                 Sí (Positivo)
                                             </SelectItem>
-                                            <SelectItem value="no">
+                                            <SelectItem value="negative">
                                                 No (Negativo)
+                                            </SelectItem>
+                                            <SelectItem value="non_diagnostic">
+                                                No diagnóstico
                                             </SelectItem>
                                         </SelectContent>
                                     </Select>
